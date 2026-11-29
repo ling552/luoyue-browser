@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 应用内落盘的下载：公共下载目录下的「落月」文件夹。 -->
+    <external-path name="luoyue_downloads" path="Download/落月/" />
+    <!-- 0.3.2：Android 8–9 没给存储权限时的兜底目录（应用专属的 Download/落月）。 -->
+    <external-files-path name="luoyue_downloads_private" path="Download/落月/" />
+    <!-- 0.3.0 菜单「保存网页」：应用专属目录（不需要存储权限）。 -->
+    <external-files-path name="luoyue_saved_pages" path="SavedPages/" />
+    <files-path name="luoyue_saved_pages_internal" path="SavedPages/" />
+    <!-- 0.3.4：保存图片到 Pictures/落月；分享/复制图片用缓存。 -->
+    <external-path name="luoyue_pictures" path="Pictures/落月/" />
+    <external-files-path name="luoyue_pictures_private" path="Pictures/落月/" />
+    <cache-path name="luoyue_share_cache" path="share/" />
+</paths>
+

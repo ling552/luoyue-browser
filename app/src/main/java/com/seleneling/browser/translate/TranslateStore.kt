@@ -1,0 +1,243 @@
+package com.seleneling.browser.translate
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** 网页翻译配置持久化（不含明文 Key，Key 由 [TranslateKeyStore] 独立加密保存）。 */
+class TranslateStore internal constructor(
+    private val prefs: android.content.SharedPreferences,
+    val keyStore: TranslateKeyStore,
+) {
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<TranslateConfig> = _state.asStateFlow()
+    val current: TranslateConfig get() = _state.value
+
+    fun setActiveEngine(engineId: String) {
+        prefs.edit().putString(K_ACTIVE, engineId).apply()
+        refresh()
+    }
+
+    fun setDisplayMode(mode: TranslateDisplayMode) {
+        prefs.edit().putString(K_MODE, mode.name).apply()
+        refresh()
+    }
+
+    fun setTargetLang(lang: TranslateTargetLang) {
+        prefs.edit().putString(K_LANG, lang.name).apply()
+        refresh()
+    }
+
+    fun setTextStyle(style: TranslateTextStyle) {
+        prefs.edit().putString(K_TEXT_STYLE, style.name).apply()
+        refresh()
+    }
+
+    fun setAccentColor(color: TranslateAccentColor) {
+        prefs.edit()
+            .putString(K_ACCENT_COLOR, color.name)
+            .remove(K_CUSTOM_MARK_COLOR)
+            .apply()
+        refresh()
+    }
+
+    fun setCustomMarkColor(hex: String?) {
+        val norm = TranslateMarkColor.normalizeHex(hex)
+        prefs.edit().apply {
+            if (norm != null) putString(K_CUSTOM_MARK_COLOR, norm) else remove(K_CUSTOM_MARK_COLOR)
+        }.apply()
+        refresh()
+    }
+
+    fun setAutoTranslateDynamic(enabled: Boolean) {
+        prefs.edit().putBoolean(K_AUTO_TRANSLATE_DYNAMIC, enabled).apply()
+        refresh()
+    }
+
+    fun setRememberSiteTranslations(enabled: Boolean) {
+        prefs.edit().putBoolean(K_REMEMBER_SITE_TRANSLATIONS, enabled).apply()
+        refresh()
+    }
+
+    fun savePresetOverride(providerId: String, baseUrl: String, model: String, apiKey: String?): Boolean {
+        if (apiKey != null && !keyStore.saveKey(providerId, apiKey)) return false
+        val overrides = loadOverrides().toMutableMap()
+        overrides[providerId] = Pair(baseUrl.trim().trimEnd('/'), model.trim())
+        saveOverrides(overrides)
+        refresh()
+        return true
+    }
+
+    fun saveCustomProvider(
+        existingId: String?,
+        name: String,
+        baseUrl: String,
+        model: String,
+        protocol: TranslateProtocol,
+        apiKey: String?,
+    ): AiProviderConfig? {
+        val id = existingId?.takeIf { it.isNotBlank() } ?: ("custom_" + UUID.randomUUID().toString().take(8))
+        if (apiKey != null && !keyStore.saveKey(id, apiKey)) return null
+        val list = loadCustomProviders().toMutableList()
+        val item = AiProviderConfig(
+            id = id,
+            name = name.trim().ifBlank { "自定义供应商" },
+            baseUrl = baseUrl.trim().trimEnd('/'),
+            model = model.trim(),
+            protocol = protocol,
+            isCustom = true,
+        )
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) list[idx] = item else list += item
+        saveCustomProviders(list)
+        refresh()
+        return item
+    }
+
+    fun deleteCustomProvider(id: String) {
+        val list = loadCustomProviders().filterNot { it.id == id }
+        saveCustomProviders(list)
+        keyStore.removeKey(id)
+        if (current.activeEngineId == id) {
+            prefs.edit().putString(K_ACTIVE, FreeTranslateEngine.GOOGLE.id).apply()
+        }
+        refresh()
+    }
+
+    fun clearProviderKey(id: String) {
+        keyStore.removeKey(id)
+        if (current.activeEngineId == id) {
+            prefs.edit().putString(K_ACTIVE, FreeTranslateEngine.GOOGLE.id).apply()
+        }
+        refresh()
+    }
+
+    private fun refresh() {
+        _state.value = load()
+    }
+
+    private fun load(): TranslateConfig {
+        val overrides = loadOverrides()
+        val presets = PresetAiProviders.ALL.map { p ->
+            val ov = overrides[p.id]
+            if (ov != null) p.copy(
+                baseUrl = ov.first.ifBlank { p.baseUrl },
+                model = ov.second.ifBlank { p.model },
+            ) else p
+        }
+        val allProviders = presets + loadCustomProviders()
+        val configured = keyStore.configuredIds()
+        val savedActive = prefs.getString(K_ACTIVE, FreeTranslateEngine.GOOGLE.id) ?: FreeTranslateEngine.GOOGLE.id
+        val activeValid = FreeTranslateEngine.byId(savedActive) != null ||
+            (allProviders.any { it.id == savedActive } && savedActive in configured)
+        val active = if (activeValid) savedActive else FreeTranslateEngine.GOOGLE.id
+        val mode = TranslateDisplayMode.entries.firstOrNull { it.name == prefs.getString(K_MODE, null) }
+            ?: TranslateDisplayMode.BILINGUAL
+        val lang = TranslateTargetLang.fromName(prefs.getString(K_LANG, null))
+        val textStyle = TranslateTextStyle.fromName(prefs.getString(K_TEXT_STYLE, null))
+        val accentColor = TranslateAccentColor.fromName(prefs.getString(K_ACCENT_COLOR, null))
+        val customMarkHex = TranslateMarkColor.normalizeHex(prefs.getString(K_CUSTOM_MARK_COLOR, null))
+        val autoDynamic = prefs.getBoolean(K_AUTO_TRANSLATE_DYNAMIC, true)
+        val rememberSite = prefs.getBoolean(K_REMEMBER_SITE_TRANSLATIONS, true)
+        return TranslateConfig(
+            activeEngineId = active,
+            displayMode = mode,
+            targetLang = lang,
+            textStyle = textStyle,
+            accentColor = accentColor,
+            customMarkColorHex = customMarkHex,
+            autoTranslateDynamic = autoDynamic,
+            rememberSiteTranslations = rememberSite,
+            providers = allProviders,
+            configuredKeyIds = configured,
+        )
+    }
+
+    private fun loadOverrides(): Map<String, Pair<String, String>> {
+        val raw = prefs.getString(K_OVERRIDES, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k ->
+                    val o = obj.optJSONObject(k) ?: return@forEach
+                    put(k, Pair(o.optString("baseUrl"), o.optString("model")))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveOverrides(map: Map<String, Pair<String, String>>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            obj.put(k, JSONObject().put("baseUrl", v.first).put("model", v.second))
+        }
+        prefs.edit().putString(K_OVERRIDES, obj.toString()).apply()
+    }
+
+    private fun loadCustomProviders(): List<AiProviderConfig> {
+        val raw = prefs.getString(K_CUSTOM, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val baseUrl = o.optString("baseUrl")
+                    if (id.isBlank() || baseUrl.isBlank()) continue
+                    add(
+                        AiProviderConfig(
+                            id = id,
+                            name = o.optString("name", "自定义供应商"),
+                            baseUrl = baseUrl,
+                            model = o.optString("model"),
+                            protocol = TranslateProtocol.fromName(o.optString("protocol")),
+                            isCustom = true,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveCustomProviders(list: List<AiProviderConfig>) {
+        val arr = JSONArray()
+        list.forEach { p ->
+            arr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("baseUrl", p.baseUrl)
+                    .put("model", p.model)
+                    .put("protocol", p.protocol.name),
+            )
+        }
+        prefs.edit().putString(K_CUSTOM, arr.toString()).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "luoyue_translate_prefs"
+        private const val K_ACTIVE = "active_engine"
+        private const val K_MODE = "display_mode"
+        private const val K_LANG = "target_lang"
+        private const val K_TEXT_STYLE = "text_style"
+        private const val K_ACCENT_COLOR = "accent_color"
+        private const val K_CUSTOM_MARK_COLOR = "custom_mark_color"
+        private const val K_AUTO_TRANSLATE_DYNAMIC = "auto_translate_dynamic"
+        private const val K_REMEMBER_SITE_TRANSLATIONS = "remember_site_translations"
+        private const val K_OVERRIDES = "preset_overrides"
+        private const val K_CUSTOM = "custom_providers"
+
+        @Volatile private var instance: TranslateStore? = null
+
+        fun get(context: Context): TranslateStore = instance ?: synchronized(this) {
+            instance ?: TranslateStore(
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+                TranslateKeyStore.of(context),
+            ).also { instance = it }
+        }
+    }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 DarkPalette.background / LyBackground 深色一致，避免透明导航栏下露出浅色窗口底。 -->
+    <color name="ly_background">#FF111318</color>
+</resources>

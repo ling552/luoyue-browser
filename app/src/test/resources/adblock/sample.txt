@@ -1,0 +1,16 @@
+[Adblock Plus 2.0]
+! Title: Sample
+! comment
+||ads.example.com^
+||tracker.test^$third-party
+/banner.js^$script
+@@||ads.example.com/allowed.js
+||important-ads.test^$important
+@@||important-ads.test^
+||news.example.com^$domain=news.example.com
+example.com##.ad-slot
+##.generic-ad
+example.com#@#.keep-this
+#?#example.com:has-text(Ad)
+/regex-ads/$script
+||skipme^$popup

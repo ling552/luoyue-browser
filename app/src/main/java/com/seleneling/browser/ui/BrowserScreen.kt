@@ -1,0 +1,3175 @@
+package com.seleneling.browser.ui
+
+import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import com.seleneling.browser.ui.vault.findFragmentActivity
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.viewinterop.AndroidView
+import com.seleneling.browser.data.AppData
+import com.seleneling.browser.data.Bookmark
+import com.seleneling.browser.data.HistoryEntry
+import com.seleneling.browser.data.Removed
+import com.seleneling.browser.ui.components.UndoBar
+import com.seleneling.browser.data.SuggestionEngine
+import com.seleneling.browser.download.DownloadBridge
+import com.seleneling.browser.download.DownloadEnqueueDecision
+import com.seleneling.browser.download.DownloadItem
+import com.seleneling.browser.download.DownloadRequest
+import com.seleneling.browser.find.FindInPageController
+import com.seleneling.browser.identity.DesktopModeApplier
+import com.seleneling.browser.identity.IdentityResolver
+import com.seleneling.browser.identity.IdentitySettings
+import com.seleneling.browser.incognito.IncognitoSession
+import com.seleneling.browser.navigation.AddressInput
+import com.seleneling.browser.privacy.BuiltInTrackerHosts
+import com.seleneling.browser.privacy.HostBlocker
+import com.seleneling.browser.settings.DesktopModePolicy
+import com.seleneling.browser.settings.SettingsStore
+import com.seleneling.browser.settings.planBrowsingDataClear
+import com.seleneling.browser.tab.BrowserTab
+import com.seleneling.browser.tab.TabSelection
+import com.seleneling.browser.tab.TabSleepPolicy
+import com.seleneling.browser.tab.TabsStore
+import com.seleneling.browser.script.ScriptRuntime
+import com.seleneling.browser.script.UserScriptStore
+import com.seleneling.browser.settings.HomePageMode
+import com.seleneling.browser.settings.ToolbarPosition
+import com.seleneling.browser.ui.chrome.BottomCapsule
+import com.seleneling.browser.ui.chrome.CapsuleActions
+import com.seleneling.browser.ui.chrome.CapsuleState
+import com.seleneling.browser.ui.chrome.EditingCapsule
+import com.seleneling.browser.ui.chrome.EditingPanel
+import com.seleneling.browser.ui.chrome.FindBar
+import com.seleneling.browser.ui.chrome.Security
+import com.seleneling.browser.ui.chrome.SuggestionCard
+import com.seleneling.browser.ui.components.ListRow
+import com.seleneling.browser.ui.components.LyBottomSheet
+import com.seleneling.browser.ui.glass.GlassBackdrop
+import com.seleneling.browser.ui.glass.GlassConfig
+import com.seleneling.browser.ui.glass.ProvideBackdrop
+import com.seleneling.browser.ui.glass.ProvideGlass
+import com.seleneling.browser.ui.glass.WallpaperLayer
+import com.seleneling.browser.ui.glass.WebSnapshot
+import com.seleneling.browser.ui.glass.captureViewSnapshot
+import com.seleneling.browser.ui.glass.rememberWallpaperImage
+import com.seleneling.browser.ui.glass.rememberWallpaperBackdrop
+import com.seleneling.browser.ui.glass.captureBlurredSnapshot
+import com.seleneling.browser.ui.glass.overlaid
+import com.seleneling.browser.ui.glass.webBackdrop
+import com.seleneling.browser.ui.home.FavoritesHome
+import com.seleneling.browser.ui.hub.HubEntry
+import com.seleneling.browser.ui.hub.QuickHubScreen
+import com.seleneling.browser.ui.menu.MainMenuActions
+import com.seleneling.browser.ui.menu.MainMenuSheet
+import com.seleneling.browser.ui.menu.MainMenuState
+import com.seleneling.browser.ui.menu.mainMenuCells
+import com.seleneling.browser.ui.pages.BookmarksPage
+import com.seleneling.browser.ui.pages.DownloadsPage
+import com.seleneling.browser.ui.pages.FrequentPage
+import com.seleneling.browser.ui.pages.HistoryPage
+import com.seleneling.browser.ui.pages.ReadingListPage
+import com.seleneling.browser.ui.pages.RecentPage
+import com.seleneling.browser.ui.scripts.ScriptManagerFlow
+import com.seleneling.browser.ui.tabs.TabOverview
+import com.seleneling.browser.ui.settings.SettingsActions
+import com.seleneling.browser.ui.settings.SettingsOption
+import com.seleneling.browser.ui.settings.SettingsOptionSheet
+import com.seleneling.browser.ui.settings.SettingsScreen
+import com.seleneling.browser.ui.theme.LyAccent
+import com.seleneling.browser.ui.theme.LyBackground
+import com.seleneling.browser.ui.theme.LyIncognitoBackground
+import com.seleneling.browser.ui.wallpaper.WallpaperPickerScreen
+import com.seleneling.browser.ui.wallpaper.WallpaperPreviewScreen
+import com.seleneling.browser.wallpaper.WallpaperChoice
+import com.seleneling.browser.wallpaper.WallpaperStore
+import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import com.seleneling.browser.ui.chrome.ChromeCollapseController
+import com.seleneling.browser.ui.chrome.CollapsedCapsule
+import com.seleneling.browser.ui.chrome.WebChromeScaffold
+import com.seleneling.browser.ui.components.floatingBottomInset
+import com.seleneling.browser.ui.components.imeTargetBottom
+import com.seleneling.browser.ui.components.topBarInset
+import kotlinx.coroutines.delay
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.seleneling.browser.ui.chrome.DynamicToolbarPill
+import com.seleneling.browser.ui.chrome.DynamicToolbarExpanded
+import com.seleneling.browser.ui.chrome.TopCompactToolbar
+import com.seleneling.browser.ui.chrome.IslandActions
+import com.seleneling.browser.settings.TextZoom
+import com.seleneling.browser.ui.chrome.IslandLayout
+import com.seleneling.browser.ui.chrome.rememberTopCutouts
+
+/** 浏览器内的页面栈（WebView 一直保留在底层，不随页面切换销毁）。 */
+sealed interface Route {
+    data object Hub : Route
+    data object Settings : Route
+    data object Wallpaper : Route
+    data class WallpaperPreview(val choice: WallpaperChoice) : Route
+    data object Bookmarks : Route
+    data object History : Route
+    data object Recent : Route
+    data object RecentlyClosed : Route
+    data object Frequent : Route
+    data object Downloads : Route
+    data object ReadingList : Route
+    data object Scripts : Route
+    /** 0.3.7 设置 > 隐私与防护 > 密码保险箱（设计稿 43/43b/44）。 */
+    data object Vault : Route
+    /** 0.3.7 设置 > 数据 > 导出数据（设计稿 45）。 */
+    data object ExportData : Route
+    /** 0.3.9 菜单「网页源码」。 */
+    data object ViewSource : Route
+    /** 0.3.11 设置 > 外观 > 主页自定义。 */
+    data object HomeCustomize : Route
+    data object TranslateSettings : Route
+}
+
+/** 应用内页面栈：一次只弹出一层，不得直接跳回主页。 */
+object BrowserRoutes {
+    fun pop(routes: List<Route>): List<Route> = if (routes.isEmpty()) routes else routes.dropLast(1)
+}
+
+/** 资料页删除后可撤销的一项。 */
+private sealed class LibraryUndo(val message: String) {
+    class OfBookmark(val removed: Removed<Bookmark>) :
+        LibraryUndo("已删除「${removed.item.title.ifBlank { removed.item.url }}」")
+    class OfHistory(val removed: Removed<HistoryEntry>) :
+        LibraryUndo("已删除「${removed.item.title.ifBlank { removed.item.url }}」")
+}
+
+private enum class Sheet { MENU, SHIELD, TEXT_SIZE, SITE_ADBLOCK }
+
+@Composable
+fun BrowserScreen(
+    isIncognito: Boolean,
+    onOpenIncognito: (String?) -> Unit,
+    initialNotice: String? = null,
+    incognitoSession: IncognitoSession? = null,
+    /** 隐身窗口里从标签总览切回普通标签时调用（把主窗口带到前台）。 */
+    onOpenNormal: () -> Unit = {},
+    /** 当前所有已创建的 WebView（隐身窗口关闭时用来清理）。 */
+    onWebViewsChanged: (List<WebView>) -> Unit = {},
+    /** 外部要求打开的网址（主屏快捷方式 / 系统 VIEW intent），处理后调用 [onOpenUrlHandled]。 */
+    openUrlRequest: String? = null,
+    onOpenUrlHandled: () -> Unit = {},
+    /** 0.3.2：点下载通知要求打开下载页。 */
+    openDownloadsRequest: Boolean = false,
+    onOpenDownloadsHandled: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    com.seleneling.browser.ui.vault.VaultSession.attach(context)
+    val density = LocalDensity.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+
+    val settingsStore = remember { SettingsStore.get(context) }
+    val settings by settingsStore.state.collectAsState()
+    val wallpaperStore = remember { WallpaperStore.get(context) }
+    val wallpaper by wallpaperStore.current.collectAsState()
+    val wallpaperImage by rememberWallpaperImage(wallpaper)
+    val bookmarkRepo = remember { AppData.bookmarks(context) }
+    val historyRepo = remember { AppData.history(context) }
+    val readingRepo = remember { AppData.readingList(context) }
+    val bookmarks by bookmarkRepo.bookmarks.collectAsState()
+    val bookmarkFolders by bookmarkRepo.folders.collectAsState()
+    val history by historyRepo.entries.collectAsState()
+    val readingList by readingRepo.items.collectAsState()
+    val favorites = remember(bookmarks) { bookmarks.filter { it.isFavorite }.sortedWith(compareBy({ it.favoriteOrder }, { it.id })) }
+    val scriptStore = remember { UserScriptStore.get(context) }
+    val installedScripts by scriptStore.scripts.collectAsState()
+
+    val session = remember(incognitoSession) { incognitoSession ?: IncognitoSession() }
+    val downloads = remember { DownloadBridge(context.applicationContext) }
+    val downloadItems by downloads.store.items.collectAsState()
+    val blocker = remember { HostBlocker(BuiltInTrackerHosts.standard, BuiltInTrackerHosts.strictExtras) }
+    var defaultUserAgent by remember { mutableStateOf<String?>(null) }
+
+    // —— 标签页 ——
+    val tabsStore = remember { TabsStore(context) }
+    val closedStore = remember { com.seleneling.browser.tab.RecentlyClosedStore(context) }
+    val tabs = remember { mutableStateListOf<BrowserTab>() }
+    var activeId by remember { mutableStateOf<String?>(null) }
+    var showOverview by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf<com.seleneling.browser.tab.PersistedTabs?>(null) }
+    var restoreRemember by remember { mutableStateOf(false) }
+    var backgroundHintId by remember { mutableStateOf<String?>(null) }
+    var contextMenu by remember { mutableStateOf<com.seleneling.browser.contextmenu.ContextMenuModel?>(null) }
+    var contextTouch by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+    var contextBackdrop by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var previewBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var previewAnim by remember { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+    var previewLoading by remember { mutableStateOf(false) }
+    var previewFailed by remember { mutableStateOf(false) }
+    var previewBytes by remember { mutableStateOf<Long?>(null) }
+    var previewHint by remember { mutableStateOf<String?>(null) }
+    var showSpeedPicker by remember { mutableStateOf(false) }
+    val undoClose = remember { com.seleneling.browser.tab.UndoCloseController() }
+    val heldForUndo = remember { mutableMapOf<String, BrowserTab>() }
+    var undoPrompt by remember { mutableStateOf<com.seleneling.browser.tab.UndoClosePrompt?>(null) }
+    var pageSource by remember { mutableStateOf<com.seleneling.browser.source.PageSource?>(null) }
+    val hitBridges = remember { mutableMapOf<String, com.seleneling.browser.contextmenu.HitBridge>() }
+
+    fun makeTab(): BrowserTab {
+        val home = settingsStore.current.newTabUrl()
+        return BrowserTab(isIncognito = isIncognito).apply {
+            if (home != null) { pendingUrl = home; showHome = false }
+        }
+    }
+    fun tabFromPersisted(t: com.seleneling.browser.tab.PersistedTab): BrowserTab =
+        BrowserTab(t.id, t.url, t.title, isIncognito = false, openerId = t.openerId).apply {
+            pendingUrl = t.url.ifBlank { null }
+            showHome = t.showHome || t.url.isBlank()
+            pendingScrollY = t.scrollY
+        }
+    remember {
+        if (!isIncognito) {
+            val saved = tabsStore.load()
+            when (val plan = com.seleneling.browser.tab.RestoreLogic.plan(settingsStore.current.restorePolicy, saved, false)) {
+                is com.seleneling.browser.tab.StartPlan.RestoreNow -> {
+                    plan.state.tabs.forEach { tabs += tabFromPersisted(it) }
+                    activeId = tabs.getOrNull(plan.state.activeIndex)?.id
+                }
+                is com.seleneling.browser.tab.StartPlan.Ask -> pendingRestore = plan.state
+                com.seleneling.browser.tab.StartPlan.Fresh -> Unit
+            }
+        }
+        if (tabs.isEmpty()) makeTab().also { tabs += it; activeId = it.id }
+        if (!isIncognito) {
+            com.seleneling.browser.tab.TabStateStore.of(context.filesDir).prune(
+                com.seleneling.browser.tab.TabRestorePolicy.liveIdsForStartupPrune(
+                    tabs.map { it.id }.toSet(),
+                    pendingRestore?.tabs?.map { it.id }?.toSet().orEmpty(),
+                ),
+            )
+        }
+        true
+    }
+    val tabStateStore = remember { com.seleneling.browser.tab.TabStateStore.of(context.filesDir) }
+    val translateStore = remember { com.seleneling.browser.translate.TranslateStore.get(context) }
+    val translateConfig by translateStore.state.collectAsState()
+    val translateClient = remember { com.seleneling.browser.translate.TranslateClient() }
+    val translateMemory = remember { com.seleneling.browser.translate.TranslateMemoryCache.get(context) }
+    var translateMemoryGen by remember { mutableIntStateOf(0) }
+    val translators = remember { mutableMapOf<String, com.seleneling.browser.translate.WebPageTranslator>() }
+    val tabTranslateStates = remember { androidx.compose.runtime.mutableStateMapOf<String, com.seleneling.browser.translate.PageTranslateState>() }
+    val tabStateMemory = remember { com.seleneling.browser.tab.TabStateMemory() }
+    var bookmarkEditor by remember { mutableStateOf<com.seleneling.browser.ui.home.BookmarkEditorRequest?>(null) }
+    var externalPrompt by remember { mutableStateOf<com.seleneling.browser.nav.ExternalAppLinks.Decision.ConfirmLaunch?>(null) }
+    fun captureWebState(target: BrowserTab) {
+        val view = target.webView ?: return
+        val bytes = com.seleneling.browser.tab.TabStateCodec.capture(view) ?: return
+        tabStateMemory.put(target.id, bytes)
+        if (!isIncognito && !target.isIncognito) tabStateStore.save(target.id, bytes)
+    }
+    fun restoreWebState(target: BrowserTab, view: android.webkit.WebView): com.seleneling.browser.tab.TabStateCodec.RestoredHistory? {
+        if (target.showHome) return null
+        val bytes = tabStateMemory.get(target.id)
+            ?: if (!isIncognito && !target.isIncognito) tabStateStore.load(target.id) else null
+        return bytes?.let { com.seleneling.browser.tab.TabStateCodec.restoreWithHistory(view, it) }
+    }
+    fun forgetWebState(id: String) {
+        tabStateMemory.remove(id)
+        if (!isIncognito) tabStateStore.delete(id)
+    }
+    fun activeTab(): BrowserTab = tabs.firstOrNull { it.id == activeId } ?: tabs.first()
+    val tab = activeTab()
+    val webView = tab.webView
+
+    val finder = remember { FindInPageController { activeTab().webView } }
+    val findState by finder.state.collectAsState()
+
+    var routes by remember { mutableStateOf(listOf<Route>()) }
+    var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var option by remember { mutableStateOf<SettingsOption?>(null) }
+    var showFind by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    var scanOpen by remember { mutableStateOf(false) }
+    var scanAlbumOnly by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf(initialNotice) }
+    var libraryUndo by remember { mutableStateOf<LibraryUndo?>(null) }
+    // 0.3.3：每次下载先弹「下载文件？」底部面板（取代 0.3.2 的「请自行判断」/ 隐身 / 移动网络三个对话框）
+    var pendingSheet by remember { mutableStateOf<Triple<DownloadItem, DownloadRequest, com.seleneling.browser.ui.downloads.DownloadSheetUi>?>(null) }
+    /** 0.3.0 菜单「全屏」：隐藏系统栏和工具栏，返回键 / 从边缘滑出系统栏后返回退出。 */
+    var fullscreen by remember { mutableStateOf(false) }
+    /** 灵动胶囊矩形（窗口像素），用来算胶囊下方的把手区。 */
+    var islandPill by remember { mutableStateOf<com.seleneling.browser.ui.chrome.IslandRect?>(null) }
+    // 0.3.1：下拉刷新后胶囊下方显示转圈，直到页面加载完（至少 0.7 秒，最多 10 秒）
+    var pullRefreshing by remember { mutableStateOf(false) }
+    /** 0.3.2：胶囊正下方网页的平均亮度（低频采样）；null = 还没采到，用 theme-color / 主题兜底。 */
+    var downloadPermissionAsked by remember { mutableStateOf(false) }
+    var islandLum by remember { mutableStateOf<Float?>(null) }
+    var pageCssBg by remember { mutableStateOf<Color?>(null) }
+    // 0.3.7 密码保险箱：登录捕获只在普通窗口（隐身里根本不创建）
+    val loginCapture = remember { if (isIncognito) null else com.seleneling.browser.vault.LoginCaptureCoordinator() }
+    var captureGen by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val vaultLazy = remember { lazy { com.seleneling.browser.vault.PasswordVault.get(context) } }
+    var savePrompt by remember { mutableStateOf<Pair<com.seleneling.browser.vault.CapturedLogin, com.seleneling.browser.ui.vault.SavePromptUi>?>(null) }
+    var pageScrollY by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val islandPageSnap = remember { mutableStateOf(com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap()) }
+    val islandExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+    val islandBandPxRef = remember { floatArrayOf(0f) }
+    val islandDensityRef = remember { floatArrayOf(1f) }
+    val islandExpandProgressRef = remember { floatArrayOf(1f) }
+    val lastPageHeightRef = remember { intArrayOf(-1) }
+    val islandCanCollapseRef = remember { booleanArrayOf(false) }
+    val islandUserScrollRef = remember { booleanArrayOf(false) }
+    val islandRelayoutGuard = remember { booleanArrayOf(false) }
+    fun refreshIslandRange(view: android.webkit.WebView?) {
+        val range = (view as? com.seleneling.browser.ui.LuoYueWebView)?.verticalScrollRangePx() ?: 0f
+        val growth = com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap.remainingGrowthPx(
+            islandBandPxRef[0], islandExpandProgressRef[0],
+        )
+        val can = com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap.canCollapse(
+            range, growth, islandDensityRef[0],
+        )
+        islandCanCollapseRef[0] = can
+        islandPageSnap.value = islandPageSnap.value.onRangeChanged(can)
+    }
+    val themeIsDarkRef = remember { booleanArrayOf(false) }
+    // 0.3.3：默认浏览器状态（回到前台 / 系统对话框返回时刷新）
+    var isDefaultBrowser by remember { mutableStateOf(com.seleneling.browser.system.DefaultBrowser.isDefault(context)) }
+    val defaultBrowserLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { isDefaultBrowser = com.seleneling.browser.system.DefaultBrowser.isDefault(context) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val persistOnStop = remember { arrayOfNulls<() -> Unit>(1) }
+    androidx.compose.runtime.LaunchedEffect(loginCapture, captureGen) {
+        val cap = loginCapture ?: return@LaunchedEffect
+        while (true) {
+            val wait = cap.nextExpiryIn() ?: break
+            kotlinx.coroutines.delay(wait + 1)
+            cap.prune()
+        }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) isDefaultBrowser = com.seleneling.browser.system.DefaultBrowser.isDefault(context)
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                persistOnStop[0]?.invoke()
+                savePrompt = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    var pillFlash by remember { mutableStateOf<String?>(null) }
+    /** 0.3.2：正在处理的脚本链接（「安装脚本？」面板）。 */
+    var scriptSession by remember { mutableStateOf<com.seleneling.browser.ui.scripts.ScriptInstallSession?>(null) }
+    /** 0.3.2：底部下载提示（开始 / 完成 / 失败，新的替换旧的）。 */
+    var downloadPrompt by remember { mutableStateOf<com.seleneling.browser.download.DownloadEvent?>(null) }
+    val downloader = remember { com.seleneling.browser.download.InAppDownloader.get(context) }
+
+    var rootSize by remember { mutableStateOf(Size.Zero) }
+    val collapser = remember { ChromeCollapseController(thresholdPx = with(density) { 36.dp.toPx() }) }
+    val collapseAnim = remember { Animatable(0f) }
+    var reserveCollapsed by remember { mutableStateOf(false) }
+    var webTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var webSnapshot by remember { mutableStateOf<WebSnapshot?>(null) }
+
+    val route = routes.lastOrNull()
+    val glassOn = settings.liquidGlass
+    val atTop = settings.toolbarPosition == ToolbarPosition.TOP
+    val currentUrl = tab.url
+    val pageTitle = tab.title
+    val progress = tab.progress
+    val hasPage = tab.hasPage
+    val showHome = tab.showHome
+    val webVisible = route == null && !showHome && !showOverview
+    val currentHost = AddressInput.hostOf(currentUrl)
+    val scriptsAllowed = settings.scriptsAllowed(isIncognito)
+
+    fun clearSaveCredentials() {
+        savePrompt = null
+        // 只清待定明文和保存卡片，不能 clear() 掉各标签导航状态，否则 generation 归零后同一页再登录不会出卡片
+        loginCapture?.clearPending()
+    }
+    fun push(r: Route) {
+        // 离开浏览页（设置等）时清掉保存卡片及待定明文，避免停在内存里
+        clearSaveCredentials()
+        routes = routes + r
+    }
+    fun pop() { routes = BrowserRoutes.pop(routes) }
+
+    fun persistTabs() {
+        tabs.forEach { captureWebState(it) }
+        if (isIncognito) return
+        if (pendingRestore != null) return
+        tabsStore.save(tabs, activeId)
+    }
+    persistOnStop[0] = {
+        persistTabs()
+        if (!isIncognito) tabStateStore.flush(timeoutMs = 300)
+    }
+    val laterSwitch = remember { arrayOfNulls<(BrowserTab) -> Unit>(1) }
+    val laterCapture = remember { arrayOfNulls<(android.view.View) -> android.graphics.Bitmap?>(1) }
+    val laterDownload = remember { arrayOfNulls<(DownloadRequest) -> Unit>(1) }
+    val laterRenderGone = remember { arrayOfNulls<(android.webkit.WebView) -> Unit>(1) }
+    val laterDispatch = remember { arrayOfNulls<(com.seleneling.browser.settings.CapsuleAction) -> com.seleneling.browser.settings.CapsuleActionResult>(1) }
+    val laterNavigate = remember { arrayOfNulls<(String) -> Unit>(1) }
+    val laterScheduleTabState = remember { arrayOfNulls<(com.seleneling.browser.tab.BrowserTab) -> Unit>(1) }
+    fun skipRestore(fromTimeout: Boolean = false) {
+        val held = pendingRestore ?: return
+        pendingRestore = null
+        closedStore.add(held.tabs, held.savedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
+        held.tabs.forEach { tabStateStore.delete(it.id) }
+        // 超时不算「记住」：即使勾了「记住我的选择」也不改设置
+        if (!fromTimeout && restoreRemember) settingsStore.update { it.copy(restorePolicy = com.seleneling.browser.tab.RestorePolicy.CLOSE) }
+        restoreRemember = false
+        persistTabs()
+        toast(context, "已移入最近关闭")
+    }
+
+    fun applyRestore() {
+        val held = pendingRestore ?: return
+        pendingRestore = null
+        val keep = tabs.toList()
+        val freshHome = keep.size == 1 && !keep[0].hasPage && keep[0].webView == null
+        val restored = held.tabs.map { tabFromPersisted(it) }
+        tabs.clear()
+        tabs.addAll(restored)
+        if (freshHome) {
+            activeId = tabs.getOrNull(held.activeIndex)?.id ?: tabs.firstOrNull()?.id
+        } else {
+            keep.forEach { t -> if (tabs.none { it.id == t.id }) tabs += t }
+            activeId = keep.lastOrNull()?.id ?: tabs.getOrNull(held.activeIndex)?.id
+        }
+        if (restoreRemember) settingsStore.update { it.copy(restorePolicy = com.seleneling.browser.tab.RestorePolicy.OPEN) }
+        restoreRemember = false
+        persistTabs()
+    }
+
+    fun openInNewTab(url: String, background: Boolean = false, incognitoWindow: Boolean = false, allowDataImage: Boolean = false) {
+        val allowed = if (allowDataImage) com.seleneling.browser.contextmenu.SafeUrls.canViewImage(url)
+            else com.seleneling.browser.contextmenu.SafeUrls.canOpenInTab(url)
+        if (!allowed) { toast(context, com.seleneling.browser.contextmenu.SafeUrls.UNSUPPORTED); return }
+        if (incognitoWindow && !isIncognito) { onOpenIncognito(url); return }
+        val t = makeTab()
+        t.showHome = false
+        t.pendingUrl = url
+        t.url = url
+        t.openerId = activeTab().id
+        tabs += t
+        if (background) {
+            persistTabs()
+            backgroundHintId = t.id
+        } else {
+            laterSwitch[0]?.invoke(t)
+        }
+        showOverview = false
+        routes = emptyList()
+    }
+
+    fun attachContextMenu(t: BrowserTab, view: android.webkit.WebView) {
+        val bridge = hitBridges.getOrPut(t.id) { com.seleneling.browser.contextmenu.HitBridge() }
+        com.seleneling.browser.contextmenu.HitBridge.attach(view, bridge)
+        view.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN,
+                android.view.MotionEvent.ACTION_MOVE,
+                android.view.MotionEvent.ACTION_POINTER_DOWN,
+                -> islandUserScrollRef[0] = true
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL,
+                -> {
+                    // 单击或取消手势未触发滚动时，短延时复核 scrollY 未变则立即复位，避免后续布局等待 600ms
+                    val yAtEnd = v.scrollY
+                    v.postDelayed({
+                        if (t.id == activeId && v.scrollY == yAtEnd) islandUserScrollRef[0] = false
+                    }, 120L)
+                }
+            }
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                bridge.onTouchDown(e.x, e.y)
+            }
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN || e.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
+                contextTouch = androidx.compose.ui.geometry.Offset(e.rawX, e.rawY)
+            }
+            false
+        }
+        view.setOnLongClickListener { v ->
+            val hit = (v as android.webkit.WebView).hitTestResult
+            val type = hit.type
+            if (type == android.webkit.WebView.HitTestResult.EDIT_TEXT_TYPE) return@setOnLongClickListener false
+            val js = bridge.consume()
+            if (com.seleneling.browser.contextmenu.PageHits.isEditableOrPlainText(type, js)) return@setOnLongClickListener false
+            val page = com.seleneling.browser.contextmenu.PageHits.merge(type, hit.extra, js, v.url) ?: return@setOnLongClickListener false
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            if (contextTouch == null) {
+                val loc = IntArray(2); v.getLocationInWindow(loc)
+                // 0.3.6：条带位移改回布局 padding，getLocationInWindow 已含顶边，不再另加偏移。
+                contextTouch = androidx.compose.ui.geometry.Offset(
+                    loc[0] + v.width / 2f,
+                    loc[1] + v.height * 0.35f,
+                )
+            }
+            contextBackdrop = laterCapture[0]?.invoke(v)
+            val engine = settingsStore.current.searchEngine
+            val model = com.seleneling.browser.contextmenu.ContextMenus.build(
+                page,
+                incognito = isIncognito,
+                imageSearchAvailable = com.seleneling.browser.contextmenu.ImageSearch.available(engine.name, settingsStore.current.customSearchTemplate),
+                pipAvailable = true,
+                playbackRate = 1.0,
+            )
+            showSpeedPicker = false
+            contextMenu = model
+            true
+        }
+    }
+
+    fun captureWindow(from: android.view.View): android.graphics.Bitmap? {
+        val root = (context as? android.app.Activity)?.window?.decorView ?: from.rootView ?: return null
+        if (root.width <= 0 || root.height <= 0) return null
+        return runCatching {
+            val bmp = android.graphics.Bitmap.createBitmap(root.width, root.height, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            root.draw(c)
+            bmp
+        }.getOrNull()
+    }
+
+    fun handleContextAction(action: com.seleneling.browser.contextmenu.MenuAction) {
+        val model = contextMenu ?: return
+        val hit = model.hit
+        fun copy(text: String?) {
+            if (text.isNullOrBlank()) return
+            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("落月", text))
+            toast(context, "已复制")
+        }
+        fun share(text: String?, title: String = "分享") {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, text.orEmpty()); putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+            }
+            runCatching { context.startActivity(android.content.Intent.createChooser(send, title)) }
+                .onFailure { toast(context, "暂时无法分享") }
+        }
+        fun viewUri(uri: String) {
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))) }
+                .onFailure { toast(context, "没有应用可以打开") }
+        }
+        fun download(url: String?, mime: String? = null, pictures: Boolean = false) {
+            if (url.isNullOrBlank()) return
+            val ok = if (pictures) com.seleneling.browser.contextmenu.SafeUrls.canSaveImage(url)
+                else com.seleneling.browser.contextmenu.SafeUrls.canDownload(url)
+            if (!ok) { toast(context, com.seleneling.browser.contextmenu.SafeUrls.UNSUPPORTED); return }
+            val ua = defaultUserAgent ?: activeTab().webView?.settings?.userAgentString
+            laterDownload[0]?.invoke(
+                com.seleneling.browser.download.DownloadRequest(
+                    url = url, userAgent = ua, mimeType = mime, referer = hit.pageUrl, isIncognito = isIncognito,
+                    folder = if (pictures) com.seleneling.browser.download.DownloadFolder.PICTURES else com.seleneling.browser.download.DownloadFolder.DOWNLOADS,
+                ),
+            )
+        }
+        when (action) {
+            com.seleneling.browser.contextmenu.MenuAction.OPEN_NEW_TAB -> hit.linkUrl?.let { openInNewTab(it) }
+            com.seleneling.browser.contextmenu.MenuAction.OPEN_BACKGROUND -> hit.linkUrl?.let { openInNewTab(it, background = true) }
+            com.seleneling.browser.contextmenu.MenuAction.OPEN_INCOGNITO -> hit.linkUrl?.let { openInNewTab(it, incognitoWindow = true) }
+            com.seleneling.browser.contextmenu.MenuAction.COPY_LINK, com.seleneling.browser.contextmenu.MenuAction.COPY_LINK_TEXT ->
+                copy(if (action == com.seleneling.browser.contextmenu.MenuAction.COPY_LINK_TEXT) hit.linkText else hit.linkUrl)
+            com.seleneling.browser.contextmenu.MenuAction.SHARE_LINK -> share(hit.linkUrl, hit.displayTitle)
+            com.seleneling.browser.contextmenu.MenuAction.ADD_BOOKMARK -> {
+                val url = hit.linkUrl ?: return
+                bookmarkRepo.add(hit.displayTitle.ifBlank { url }, url, favorite = false)
+                toast(context, "已添加到书签")
+            }
+            com.seleneling.browser.contextmenu.MenuAction.DOWNLOAD_LINK -> download(hit.linkUrl)
+            com.seleneling.browser.contextmenu.MenuAction.SAVE_IMAGE -> download(hit.imageUrl, pictures = true)
+            com.seleneling.browser.contextmenu.MenuAction.VIEW_IMAGE -> hit.imageUrl?.let { openInNewTab(it, allowDataImage = true) }
+            com.seleneling.browser.contextmenu.MenuAction.COPY_IMAGE_URL -> copy(hit.imageUrl)
+            com.seleneling.browser.contextmenu.MenuAction.SEARCH_IMAGE -> {
+                val u = com.seleneling.browser.contextmenu.ImageSearch.urlFor(
+                    settingsStore.current.searchEngine.name, hit.imageUrl.orEmpty(), settingsStore.current.customSearchTemplate,
+                )
+                if (u != null) openInNewTab(u) else toast(context, "当前搜索引擎不支持以图搜图")
+            }
+            com.seleneling.browser.contextmenu.MenuAction.OPEN_LINK_FROM_IMAGE -> hit.linkUrl?.let { openInNewTab(it) }
+            com.seleneling.browser.contextmenu.MenuAction.SAVE_VIDEO, com.seleneling.browser.contextmenu.MenuAction.SAVE_AUDIO -> download(hit.mediaUrl)
+            com.seleneling.browser.contextmenu.MenuAction.PLAY_NEW_TAB, com.seleneling.browser.contextmenu.MenuAction.PLAY_AUDIO_NEW_TAB ->
+                (hit.mediaUrl ?: hit.pageUrl)?.let { openInNewTab(it) }
+            com.seleneling.browser.contextmenu.MenuAction.COPY_MEDIA_URL, com.seleneling.browser.contextmenu.MenuAction.COPY_AUDIO_URL -> copy(hit.mediaUrl)
+            com.seleneling.browser.contextmenu.MenuAction.SHARE_MEDIA, com.seleneling.browser.contextmenu.MenuAction.SHARE_AUDIO -> share(hit.mediaUrl ?: hit.pageUrl, hit.displayTitle)
+            com.seleneling.browser.contextmenu.MenuAction.COPY_IMAGE, com.seleneling.browser.contextmenu.MenuAction.SHARE_IMAGE -> {
+                val url = hit.imageUrl ?: return
+                toast(context, "正在准备图片…")
+                scope.launch {
+                    val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        cacheMedia(context, url, hit.pageUrl)
+                    }
+                    if (uri == null) { toast(context, "无法获取这张图片"); return@launch }
+                    if (action == com.seleneling.browser.contextmenu.MenuAction.COPY_IMAGE) {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "image", uri))
+                        toast(context, "已复制图片")
+                    } else {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "image/*"; putExtra(android.content.Intent.EXTRA_STREAM, uri); addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { context.startActivity(android.content.Intent.createChooser(send, "分享图片")) }
+                            .onFailure { toast(context, "暂时无法分享") }
+                    }
+                }
+            }
+            com.seleneling.browser.contextmenu.MenuAction.PIP -> {
+                val src = hit.mediaUrl?.replace("\\", "\\\\")?.replace("'", "\\'") ?: ""
+                val js = """
+                    (function(){
+                      var nodes=document.querySelectorAll('video');
+                      var v=null;
+                      for (var i=0;i<nodes.length;i++){
+                        var s=nodes[i].currentSrc||nodes[i].src||'';
+                        if(!v) v=nodes[i];
+                        if('$src' && s.indexOf('$src')>=0) { v=nodes[i]; break; }
+                      }
+                      if(!v) return 'none';
+                      v.requestPictureInPicture().catch(function(e){ return e.message; });
+                      return 'ok';
+                    })()
+                """.trimIndent()
+                activeTab().webView?.evaluateJavascript(js) { r ->
+                    if (r != null && r.contains("none")) toast(context, "当前页面不支持画中画")
+                }
+            }
+            com.seleneling.browser.contextmenu.MenuAction.PLAYBACK_SPEED -> { showSpeedPicker = true; return }
+            com.seleneling.browser.contextmenu.MenuAction.CALL,
+            com.seleneling.browser.contextmenu.MenuAction.EMAIL,
+            com.seleneling.browser.contextmenu.MenuAction.OPEN_MAP,
+            com.seleneling.browser.contextmenu.MenuAction.SMS -> hit.specialUrl?.let { viewUri(it) }
+            com.seleneling.browser.contextmenu.MenuAction.COPY_SPECIAL -> copy(hit.specialUrl)
+        }
+        contextMenu = null
+        showSpeedPicker = false
+        contextBackdrop = null
+    }
+
+    fun refreshSnapshot() {
+        val view = activeTab().webView ?: return
+        // WebView 回调持有首次组合的闭包：这里只读 store / state，不读组合期的普通 val
+        if (!settingsStore.current.liquidGlass || !GlassConfig(true).blurSupported || view.visibility != View.VISIBLE) return
+        captureBlurredSnapshot(view)?.let {
+            webSnapshot = WebSnapshot(it, webTopLeft, Size(view.width.toFloat(), view.height.toFloat()))
+        }
+    }
+
+    /** 0.3.2：采样胶囊下方网页亮度（滚动中节流 200ms；加载完 / 滚动停下强制采一次）。 */
+    fun sampleIsland(force: Boolean) {
+        if (!settingsStore.current.dynamicToolbarActive) return
+        val view = activeTab().webView ?: return
+        val pill = islandPill ?: return
+        if (view.visibility != View.VISIBLE || !view.isAttachedToWindow) return
+        if (!com.seleneling.browser.ui.chrome.IslandLuminanceSampler.due(force = force)) return
+        val bandPx = islandPill?.let { it.bottom + com.seleneling.browser.ui.chrome.IslandLayout.PAGE_GAP_DP * density.density } ?: 0f
+        val underStrip = islandExpandProgressRef[0] <= 0f
+        if (bandPx > 0f && underStrip) {
+            // 网页已铺到条带下：采胶囊区域亮度，只给状态栏图标用。绝不取顶边像素平均去涂条带。
+            com.seleneling.browser.ui.chrome.IslandLuminanceSampler.sample(
+                view, pill.left - webTopLeft.x, pill.top - webTopLeft.y, pill.width, pill.height,
+            )?.let { islandLum = it }
+        } else {
+            // 静止：条带空隙只用 CSS 纯色亮度。
+            val band = com.seleneling.browser.ui.chrome.IslandTransparent.restBandColor(pageCssBg, themeIsDarkRef[0])
+            islandLum = com.seleneling.browser.ui.chrome.IslandTransparent.relativeLuminance(pageCssBg ?: band)
+        }
+    }
+
+    fun captureThumbnail(t: BrowserTab) {
+        val view = t.webView ?: return
+        if (t.showHome || !t.hasPage || !view.isAttachedToWindow || view.visibility != View.VISIBLE) return
+        captureViewSnapshot(view, 3)?.let { t.thumbnail = it }
+    }
+
+    fun closeFind() {
+        finder.dismiss()
+        showFind = false
+        keyboard?.hide()
+        focusManager.clearFocus()
+        activeTab().webView?.requestFocus()
+    }
+
+    fun stopEditing() {
+        editing = false
+        keyboard?.hide()
+        focusManager.clearFocus()
+    }
+
+    fun shareLink(text: String, title: String = "分享") {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+        }
+        runCatching { context.startActivity(Intent.createChooser(send, title)) }
+            .onFailure { toast(context, "暂时无法分享") }
+    }
+    fun sharePage() {
+        if (!hasPage) return
+        shareLink(currentUrl, pageTitle.ifBlank { "分享网页" })
+    }
+
+    fun applyIdentity(t: BrowserTab, view: WebView, url: String?) {
+        val identity = IdentityResolver.resolve(
+            host = AddressInput.hostOf(url),
+            settings = IdentitySettings(
+                desktopModeForCurrentTab = t.desktopMode || settingsStore.current.desktopModePolicy == DesktopModePolicy.ALWAYS,
+            ),
+        )
+        DesktopModeApplier.apply(view, identity, defaultUserAgent.orEmpty())
+    }
+
+    fun syncNavigation(t: BrowserTab, view: WebView) {
+        t.canGoBack = view.canGoBack()
+        t.canGoForward = view.canGoForward()
+        t.url = view.url.orEmpty()
+        // 0.3.9：用户已回主页时，WebView 回调不得把页面再揭开（切后台再回来 / 从新界面返回会复现已关页面）。
+        if (com.seleneling.browser.tab.TabHomePolicy.shouldRevealFromNavigation(t.showHome)
+            && !t.url.startsWith("about:blank") && t.url.isNotBlank()) t.showHome = false
+    }
+
+    fun ensureDownloadPermissions() {
+        val activity = context.findActivity() ?: return
+        val need = buildList {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) add(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (need.isNotEmpty() && !downloadPermissionAsked) {
+            downloadPermissionAsked = true
+            androidx.core.app.ActivityCompat.requestPermissions(activity, need.toTypedArray(), 0x32)
+        }
+    }
+
+    fun startConfirmedDownload(item: DownloadItem, request: DownloadRequest) {
+        ensureDownloadPermissions()
+        val error = downloads.start(item, request, keepFromIncognito = request.isIncognito)
+        // 0.3.2：http(s) 的开始 / 完成 / 失败由底部下载提示显示；data: 当场写完，直接给完成提示
+        if (error != null) toast(context, error)
+        else downloads.store.get(item.id)?.takeIf { it.status == com.seleneling.browser.download.DownloadStatus.COMPLETED }
+            ?.let { if (settingsStore.current.notifyOnDownloadComplete) downloadPrompt = com.seleneling.browser.download.DownloadEvent.Completed(it) }
+    }
+
+    fun handleDownload(request: DownloadRequest) {
+        val decision = downloads.prepare(request)
+        val item = when (decision) {
+            is DownloadEnqueueDecision.Enqueue -> decision.item
+            is DownloadEnqueueDecision.NeedsDangerPrompt -> decision.item
+            is DownloadEnqueueDecision.NeedsIncognitoKeepPrompt -> decision.item
+            is DownloadEnqueueDecision.NeedsMobileDataConfirm -> decision.item
+            is DownloadEnqueueDecision.Rejected -> { toast(context, decision.reason); return }
+        }
+        val notes = buildList {
+            if (request.isIncognito) add(com.seleneling.browser.download.DownloadSheetInfo.INCOGNITO_NOTE)
+            if (decision is DownloadEnqueueDecision.NeedsMobileDataConfirm) add(com.seleneling.browser.download.DownloadSheetInfo.mobileNote(request.contentLength ?: 0L))
+        }
+        val ui = com.seleneling.browser.ui.downloads.DownloadSheetUi(
+            item.fileName, item.mimeType, request.contentLength?.takeIf { it > 0 }, item.url, request.referer, notes,
+        )
+        pendingSheet = Triple(item, request, ui)
+        // 触发时没有大小：后台发一次 HEAD 取 Content-Length（2.5s 超时），面板先显示「大小未知」不等待
+        if (ui.sizeBytes == null && (item.url.startsWith("http://", true) || item.url.startsWith("https://", true))) {
+            scope.launch {
+                val len = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.seleneling.browser.download.DownloadSheetInfo.probeLength(
+                        item.url,
+                        com.seleneling.browser.download.DownloadHeaders(request.userAgent, runCatching { CookieManager.getInstance().getCookie(item.url) }.getOrNull(), request.referer),
+                        cookieFor = { u -> runCatching { CookieManager.getInstance().getCookie(u) }.getOrNull() },
+                    )
+                }
+                val cur = pendingSheet
+                if (len != null && cur != null && cur.first.id == item.id) {
+                    pendingSheet = Triple(cur.first.copy(totalBytes = len), cur.second, cur.third.copy(sizeBytes = len))
+                }
+            }
+        }
+    }
+
+    val openNormallyRef = remember { arrayOfNulls<(WebView?, String, String?) -> Unit>(1) }
+
+    fun startScriptLink(view: WebView?, url: String, kind: com.seleneling.browser.script.ScriptLinkKind, referer: String?) {
+        scriptSession?.cancel()
+        val ua = view?.settings?.userAgentString ?: defaultUserAgent
+        val s = com.seleneling.browser.ui.scripts.ScriptInstallSession(url, kind, referer, ua)
+        scriptSession = s
+        s.start(context, scriptStore, scope) {
+            if (scriptSession === s) scriptSession = null
+            openNormallyRef[0]?.invoke(view, url, referer)
+        }
+    }
+
+    fun reportWebViews() = onWebViewsChanged(tabs.mapNotNull { it.webView })
+
+    /** 0.3.7：应用发起的新地址加载，loadUrl 当下就盖住旧页残留画面（见 NavCover）。 */
+    fun coverLoad(t: BrowserTab, newUrl: String? = null) {
+        val current = t.webView?.url ?: t.url
+        if (newUrl != null && com.seleneling.browser.tab.NavCover.sameDocument(current, newUrl)) return
+        loginCapture?.onLoadInitiated(t.id)
+        t.navCover = t.navCover.beginLoad(android.os.SystemClock.uptimeMillis(), fromUrl = current, targetUrl = newUrl)
+        if (t.id == activeId) webSnapshot = null
+    }
+
+    /** 0.3.7：前进 / 后退先不盖（缓存命中）；刷新始终不盖。 */
+    fun expectNav(t: BrowserTab, intent: com.seleneling.browser.tab.NavCover.NavIntent) {
+        t.navCover = t.navCover.expect(intent, android.os.SystemClock.uptimeMillis())
+    }
+    fun webViewLiveCanGoBack(v: WebView): Boolean =
+        v.canGoBack() || runCatching { v.copyBackForwardList().currentIndex > 0 }.getOrDefault(false)
+    fun webViewLiveCanGoForward(v: WebView): Boolean =
+        v.canGoForward() || runCatching { val l = v.copyBackForwardList(); l.currentIndex >= 0 && l.currentIndex < l.size - 1 }.getOrDefault(false)
+    fun liveCanGoBack(t: BrowserTab): Boolean =
+        com.seleneling.browser.tab.TabBackPolicy.liveCanGoBack(t.canGoBack, t.webView?.let(::webViewLiveCanGoBack))
+    fun liveCanGoForward(t: BrowserTab): Boolean =
+        com.seleneling.browser.tab.TabBackPolicy.liveCanGoForward(t.canGoForward, t.webView?.let(::webViewLiveCanGoForward))
+    val tabStateSaveHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val tabStateSaveTasks = remember { java.util.concurrent.ConcurrentHashMap<String, Runnable>() }
+    fun cancelPendingTabStateSave(tabId: String) {
+        tabStateSaveTasks.remove(tabId)?.let { tabStateSaveHandler.removeCallbacks(it) }
+    }
+    fun schedulePersistTabState(t: BrowserTab) {
+        if (isIncognito || t.isIncognito) return
+        val id = t.id
+        tabStateSaveTasks.remove(id)?.let { tabStateSaveHandler.removeCallbacks(it) }
+        val task = Runnable {
+            tabStateSaveTasks.remove(id)
+            tabs.firstOrNull { it.id == id }?.let { captureWebState(it) }
+        }
+        tabStateSaveTasks[id] = task
+        tabStateSaveHandler.postDelayed(task, 400L)
+    }
+    laterScheduleTabState[0] = { schedulePersistTabState(it) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            tabStateSaveTasks.values.forEach { tabStateSaveHandler.removeCallbacks(it) }
+            tabStateSaveTasks.clear()
+        }
+    }
+    fun goForwardIn(t: BrowserTab) { t.webView?.let { expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.HISTORY); it.goForward() } }
+    fun reloadIn(t: BrowserTab) { t.webView?.let { expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.RELOAD); it.reload() } }
+    fun stopIn(t: BrowserTab) { t.navCover = t.navCover.onStop(); t.webView?.stopLoading() }
+
+    /** 0.3.7：登录后的跳转 → 需要时弹保存卡片（设计稿 42）。只在当前标签、https、普通窗口。 */
+    fun offerSave(t: BrowserTab, c: com.seleneling.browser.vault.CapturedLogin) {
+        if (isIncognito || !settingsStore.current.askSavePasswords || t.id != activeId) return
+        val vault = runCatching { vaultLazy.value }.getOrNull() ?: return
+        val check = runCatching { vault.check(c.origin, c.username, c.password) }.getOrNull() ?: return
+        val update = when (check) {
+            com.seleneling.browser.vault.SaveCheck.NEW -> false
+            com.seleneling.browser.vault.SaveCheck.UPDATE -> true
+            else -> return
+        }
+        savePrompt = c to com.seleneling.browser.ui.vault.SavePromptUi(c.host, c.pageUrl, c.username, c.password, update)
+    }
+
+    fun injectWebRtc(view: WebView) {
+        if (com.seleneling.browser.script.ScriptRuntime.documentStartScriptSupported()) {
+            runCatching {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    view, com.seleneling.browser.privacy.WebRtcShield.SCRIPT, setOf("*"),
+                )
+            }
+        } else {
+            view.evaluateJavascript(com.seleneling.browser.privacy.WebRtcShield.SCRIPT, null)
+        }
+    }
+
+    fun capturePageSource(t: BrowserTab = activeTab()) {
+        val v = t.webView ?: return
+        val url = t.url
+        val title = t.title
+        v.evaluateJavascript(com.seleneling.browser.source.ViewSource.CAPTURE_JS) { raw ->
+            scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                val src = com.seleneling.browser.source.ViewSource.fromJsResult(raw, url, title)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    pageSource = src
+                    push(Route.ViewSource)
+                }
+            }
+        }
+    }
+
+    /** 按需为标签创建 WebView（恢复的标签首次切到前台才创建）。 */
+    fun ensureWebView(t: BrowserTab): WebView {
+        t.webView?.let { return it }
+        val view = createBrowserWebView(
+            context = context,
+            isIncognito = isIncognito,
+            session = session,
+            blocker = blocker,
+            protectionActive = { host -> settingsStore.current.isProtectionActive(host) },
+            blockThirdPartyCookiesInIncognito = settingsStore.current.incognitoBlockThirdPartyCookies,
+            contentPrefs = { settingsStore.current.let { WebContentPrefs(it.nightMode, it.noImages, it.textZoom) } },
+            adblock = { com.seleneling.browser.privacy.adblock.AdblockEngine.get(context) },
+            pageUrlForAdblock = { t.url },
+            blockWebRtc = { settingsStore.current.blockWebRtc },
+            cb = WebCallbacks(
+                onBlocked = { hosts -> t.blockedHosts = hosts },
+                onAdblockHit = { t.adblockBlockedCount += 1 },
+                onProgress = {
+                    t.progress = it
+                    if (it >= 0.99f) t.navCover = t.navCover.onProgress(it, t.webView?.url)
+                },
+                onTitle = { title ->
+                    t.title = title
+                    if (!isIncognito) t.webView?.url?.let { historyRepo.updateTitle(it, title) }
+                },
+                onThemeColor = { parsed -> t.themeTint = parsed },
+                onNavigation = { v ->
+                    syncNavigation(t, v)
+                    loginCapture?.onNavigated(t.id, v.url)?.let { offerSave(t, it) }
+                },
+                onPageStart = { url ->
+                    t.adblockBlockedCount = 0
+                    t.navCover = t.navCover.onPageStarted(android.os.SystemClock.uptimeMillis())
+                    loginCapture?.onPageStarted(t.id, url)
+                    translators[t.id]?.resetOnNavigation()
+                    hitBridges[t.id]?.onNavigation()
+                    t.webView?.let { v ->
+                        com.seleneling.browser.contextmenu.HitBridge.inject(v)
+                        if (settingsStore.current.blockWebRtc &&
+                            !com.seleneling.browser.script.ScriptRuntime.documentStartScriptSupported()) {
+                            v.evaluateJavascript(com.seleneling.browser.privacy.WebRtcShield.SCRIPT, null)
+                        }
+                    }
+                    if (savePrompt?.first?.tabId == t.id) savePrompt = null
+                    if (t.id == activeId) {
+                        collapser.reset()
+                        if (showFind) closeFind()
+                        pageCssBg = null
+                    }
+                    t.renderCrashed = false
+                },
+                onPageFinished = { v, url ->
+                    val finishedUrlEarly = url ?: v.url
+                    t.navCover = t.navCover.onPageFinished(finishedUrlEarly)
+                    v.invalidate()
+                    v.postInvalidateOnAnimation()
+                    if (!isIncognito && url != null) { // 隐身不写历史（IncognitoPolicy.shouldRecordHistory）
+                        historyRepo.record(url, v.title.orEmpty())
+                    }
+                    t.scripts?.onPageFinished()
+                    com.seleneling.browser.contextmenu.HitBridge.inject(v)
+                    val finishedUrl = url ?: v.url
+                    loginCapture?.onPageFinished(t.id, finishedUrl)
+                    // 仅当设备没有 document-start 脚本时，在当前导航的最终文档上补注入（晚到的旧页 finished 已被 coordinator 忽略）
+                    if (loginCapture != null && !loginCapture.awaitingStart(t.id)
+                        && settingsStore.current.askSavePasswords
+                        && com.seleneling.browser.vault.LoginCaptureBridge.needsFinishInject(v)
+                        && com.seleneling.browser.vault.LoginCaptureBridge.shouldInject(finishedUrl)
+                    ) {
+                        runCatching { v.evaluateJavascript(com.seleneling.browser.vault.LoginCaptureBridge.SCRIPT, null) }
+                    }
+                    val trAuto = translators[t.id]
+                    if (trAuto != null && trAuto.shouldAutoTranslateNextPage() && !trAuto.isActive()
+                        && finishedUrl != null && (finishedUrl.startsWith("http://") || finishedUrl.startsWith("https://"))
+                    ) {
+                        trAuto.start(v, finishedUrl)
+                    }
+                    if (t.pendingScrollY > 0) {
+                        val y = t.pendingScrollY; t.pendingScrollY = 0
+                        v.post { v.scrollTo(0, y) }
+                    }
+                    if (t.id == activeId) v.postDelayed({
+                        refreshIslandRange(v)
+                        refreshSnapshot()
+                        sampleIsland(force = true)
+                    }, 300)
+                    persistTabs()
+                },
+                onDownload = { t.navCover = t.navCover.abort(); handleDownload(it.copy(isIncognito = isIncognito)) },
+                onScrollSettled = {
+                    if (t.id == activeId) {
+                        islandUserScrollRef[0] = false
+                        refreshIslandRange(t.webView)
+                        refreshSnapshot()
+                        sampleIsland(force = true)
+                    }
+                },
+                onScroll = { dy, top, bottom ->
+                    if (t.id == activeId) {
+                        pageScrollY = t.webView?.scrollY ?: 0
+                        val fromRelayout = islandRelayoutGuard[0]
+                        if (fromRelayout) islandRelayoutGuard[0] = false
+                        islandPageSnap.value = islandPageSnap.value.onScroll(
+                            pageScrollY.toFloat(),
+                            islandDensityRef[0],
+                            islandCanCollapseRef[0],
+                            userDriven = islandUserScrollRef[0] && !fromRelayout,
+                            fromRelayout = fromRelayout,
+                        )
+                        collapser.onScroll(dy, top, bottom)
+                        sampleIsland(force = false)
+                    }
+                },
+                onPageBackground = { c -> if (t.id == activeId) pageCssBg = c },
+                onPageCommitVisible = { url ->
+                    t.navCover = t.navCover.onCommitVisible()
+                    t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
+                    loginCapture?.onPageCommitVisible(t.id, url)
+                },
+                onVisitedHistory = { url ->
+                    t.navCover = t.navCover.onVisitedHistory(url)
+                    loginCapture?.onVisitedHistory(t.id, url)
+                    laterScheduleTabState[0]?.invoke(t)
+                },
+                onMainFrameError = { t.navCover = t.navCover.onMainFrameError() },
+                onRenderProcessGone = { view, _ -> laterRenderGone[0]?.invoke(view) },
+                onScriptLink = { v, url, kind, referer ->
+                    // 0.3.2：.user.js / 普通 .js 主框架导航 → 不显示网页，流式读取后弹「安装脚本？」（普通 .js 没头就照常打开）
+                    t.navCover = t.navCover.abort()
+                    startScriptLink(v, url, kind, referer)
+                    true
+                },
+                onExternalUrl = { _, url ->
+                    when (val decision = com.seleneling.browser.nav.ExternalAppLinks.decide(
+                        url,
+                        com.seleneling.browser.nav.ExternalAppLinks.packageResolver(context.packageManager),
+                    )) {
+                        is com.seleneling.browser.nav.ExternalAppLinks.Decision.ConfirmLaunch -> {
+                            externalPrompt = decision
+                        }
+                        is com.seleneling.browser.nav.ExternalAppLinks.Decision.FallbackUrl -> {
+                            laterNavigate[0]?.invoke(decision.fallbackUrl)
+                        }
+                        is com.seleneling.browser.nav.ExternalAppLinks.Decision.NotInstalled -> {
+                            toast(context, com.seleneling.browser.nav.ExternalAppLinks.TOAST_NOT_INSTALLED)
+                        }
+                        null -> Unit
+                    }
+                    true
+                },
+            ),
+        )
+        if (defaultUserAgent == null) defaultUserAgent = view.settings.userAgentString
+        if (loginCapture != null) {
+            // 每个标签只绑一次，规则 "*"；隐身不会走到这里。回调里再过滤 origin / 主框架 / 时序。
+            runCatching {
+                com.seleneling.browser.vault.LoginCaptureBridge.bindOnce(view, isIncognito = false) { origin, mainFrame, data ->
+                    if (loginCapture.onMessage(t.id, origin, mainFrame, data)) captureGen++
+                }
+            }
+        }
+        t.scripts = ScriptRuntime(view, scriptStore).also {
+            it.apply(scriptStore.scripts.value, settingsStore.current.scriptsAllowed(isIncognito))
+        }
+        if (settingsStore.current.blockWebRtc) injectWebRtc(view)
+        val translator = com.seleneling.browser.translate.WebPageTranslator(
+            client = translateClient,
+            configProvider = { translateStore.current },
+            keyProvider = { id -> translateStore.keyStore.readKey(id) },
+            onState = { st -> tabTranslateStates[t.id] = st },
+            memoryCache = translateMemory,
+            isIncognito = isIncognito,
+        )
+        translator.attach(view)
+        translators[t.id] = translator
+        t.webView = view
+        attachContextMenu(t, view)
+        val restored = restoreWebState(t, view)
+        if (restored != null) {
+            t.pendingUrl = null
+            syncNavigation(t, view)
+            t.canGoBack = view.canGoBack() || restored.canGoBack
+            t.canGoForward = view.canGoForward() || restored.canGoForward
+            if (t.url.isBlank() && restored.currentUrl.isNotBlank()) t.url = restored.currentUrl
+            if (t.title.isBlank() && restored.currentTitle.isNotBlank()) t.title = restored.currentTitle
+        } else if (com.seleneling.browser.tab.TabHomePolicy.shouldLoadPending(t.showHome, t.pendingUrl)) {
+            val url = t.pendingUrl!!
+            t.pendingUrl = null
+            applyIdentity(t, view, url)
+            coverLoad(t, url)
+            t.deferredLoadGen += 1
+            if (view.isAttachedToWindow) {
+                t.deferredLoadUrl = null
+                view.loadUrl(url)
+            } else {
+                t.deferredLoadUrl = url
+                t.deferredLoadHeaders = emptyMap()
+            }
+        }
+        reportWebViews()
+        return view
+    }
+
+    /** 0.3.2：「取消」/ 普通 .js 没有用户脚本头 → 照常打开（放行一次，不再拦截）。 */
+    fun openScriptLinkNormally(view: WebView?, url: String, referer: String?) {
+        val t = activeTab()
+        val v = view ?: ensureWebView(t)
+        com.seleneling.browser.script.ScriptLinks.allowOnce(v, url)
+        t.showHome = false
+        val headers = referer?.takeIf { it.startsWith("http") }?.let { mapOf("Referer" to it) }.orEmpty()
+        coverLoad(t, url)
+        v.loadUrl(url, headers)
+    }
+
+    openNormallyRef[0] = ::openScriptLinkNormally
+
+    fun navigate(raw: String) {
+        if (pendingRestore != null) skipRestore()
+        val target = AddressInput.resolve(raw, settingsStore.current.searchTemplate()) ?: return
+        val t = activeTab()
+        // 0.3.2：地址栏直接打开脚本链接也走安装面板（loadUrl 不经过 shouldOverrideUrlLoading）
+        val kind = com.seleneling.browser.script.ScriptLinks.classify(target)
+        if (kind != com.seleneling.browser.script.ScriptLinkKind.NONE &&
+            !com.seleneling.browser.script.ScriptLinks.consumeAllowance(null, target)) {
+            stopEditing()
+            routes = emptyList()
+            startScriptLink(t.webView, target, kind, t.webView?.url)
+            return
+        }
+        t.showHome = false
+        routes = emptyList()
+        val view = ensureWebView(t)
+        applyIdentity(t, view, target)
+        coverLoad(t, target)
+        t.deferredLoadGen += 1
+        if (view.isAttachedToWindow) {
+            t.deferredLoadUrl = null
+            view.loadUrl(target)
+        } else {
+            t.deferredLoadUrl = target
+            t.deferredLoadHeaders = emptyMap()
+        }
+        stopEditing()
+    }
+
+    /** 明确的搜索动作：始终按当前引擎模板编码关键词，不把输入当成网址打开。 */
+    fun search(query: String) {
+        val url = com.seleneling.browser.navigation.AddressInput.search(query, settingsStore.current.searchTemplate()) ?: return
+        navigate(url)
+    }
+
+    fun switchTo(t: BrowserTab) {
+        val current = activeTab()
+        if (current.id != t.id) {
+            current.navCover = current.navCover.onLeaveTab()
+            captureThumbnail(current)
+            current.webView?.let { TabSleepPolicy.sleep(it) }
+            if (showFind) closeFind()
+            savePrompt = null
+            activeId = t.id
+            t.webView?.let { TabSleepPolicy.wake(it) }
+            webSnapshot = null
+        }
+        routes = emptyList()
+        stopEditing()
+        persistTabs()
+    }
+
+    laterSwitch[0] = { switchTo(it) }
+    laterNavigate[0] = { navigate(it) }
+    laterCapture[0] = { captureWindow(it) }
+    laterDownload[0] = { handleDownload(it) }
+
+    fun newTab() {
+        val t = makeTab()
+        tabs += t
+        switchTo(t)
+        showOverview = false
+    }
+
+    fun finalizeClosedTab(t: BrowserTab) {
+        translators.remove(t.id)?.shutdown()
+        tabTranslateStates.remove(t.id)
+        cancelPendingTabStateSave(t.id)
+        if (!isIncognito && t.hasPage) closedStore.add(t.toPersisted())
+        t.webView?.let { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+            runCatching { v.stopLoading(); v.destroy() }
+        }
+        t.deferredLoadGen += 1
+        t.deferredLoadUrl = null
+        t.webView = null
+        t.scripts = null
+        forgetWebState(t.id)
+    }
+
+    fun closeTab(t: BrowserTab) {
+        cancelPendingTabStateSave(t.id)
+        captureWebState(t)
+        loginCapture?.drop(t.id)
+        if (savePrompt?.first?.tabId == t.id) savePrompt = null
+        t.navCover = t.navCover.onLeaveTab()
+        val index = tabs.indexOfFirst { it.id == t.id }
+        if (index < 0) return
+        val replaced = undoClose.onClosed(t.id, t.title.ifBlank { t.url }, index, isIncognito, settingsStore.current.promptUndoOnCloseTab, url = t.url)
+        replaced?.let { prev ->
+            heldForUndo[prev.tabId]?.let { finalizeClosedTab(it) }
+            heldForUndo.remove(prev.tabId)
+        }
+        val prompt = settingsStore.current.promptUndoOnCloseTab
+        if (prompt) {
+            heldForUndo[t.id] = t
+            undoPrompt = undoClose.current
+        } else {
+            finalizeClosedTab(t)
+        }
+        val activeIndex = tabs.indexOfFirst { it.id == activeId }
+        val next = TabSelection.afterClose(index, activeIndex, tabs.size)
+        tabs.removeAt(index)
+        // 关掉的标签立刻从恢复记录里去掉并落盘（commit 在 TabsStore.save）
+        if (next < 0) {
+            makeTab().also { tabs += it; activeId = it.id }
+        } else if (t.id == activeId) {
+            activeId = tabs[next].id
+            tabs[next].webView?.let { TabSleepPolicy.wake(it) }
+        }
+        webSnapshot = null
+        reportWebViews()
+        persistTabs()
+    }
+
+    fun undoLastClose() {
+        val p = undoClose.consumeUndo() ?: return
+        undoPrompt = null
+        val held = heldForUndo.remove(p.tabId) ?: return
+        val i = p.index.coerceIn(0, tabs.size)
+        tabs.add(i, held)
+        switchTo(held)
+        persistTabs()
+    }
+
+    fun openOverview() {
+        stopEditing()
+        sheet = null
+        captureThumbnail(activeTab())
+        showOverview = true
+    }
+
+    fun startEditing() {
+        val full = if (hasPage && route == null && !showHome) currentUrl else ""
+        field = TextFieldValue(full, selection = TextRange(0, full.length))
+        sheet = null
+        refreshSnapshot()
+        editing = true
+    }
+
+    /** 工具栏主页按钮：回到主页（收藏页 / 空白页）。快捷中心改由主页的落月图标进入。 */
+
+    val cameraPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        scanAlbumOnly = !granted
+        scanOpen = true
+    }
+
+    fun openScanner() {
+        if (com.seleneling.browser.ui.scan.hasCameraPermission(context)) {
+            scanAlbumOnly = false
+            scanOpen = true
+        } else {
+            cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
+    fun useQuickEngine(engine: com.seleneling.browser.settings.SearchEngine, newTab: Boolean) {
+        val pageUrl = if (!showHome && tab.hasPage) tab.url else null
+        val keyword = com.seleneling.browser.search.SearchKeyword.extract(pageUrl, customTemplate = settingsStore.current.customSearchTemplate)
+        val template = if (engine == com.seleneling.browser.settings.SearchEngine.CUSTOM) settingsStore.current.searchTemplate() else engine.template
+        val url = if (keyword.isNullOrBlank()) engine.homepageOf(settingsStore.current.customSearchTemplate)
+            else com.seleneling.browser.navigation.AddressInput.search(keyword, template)
+        if (url.isNullOrBlank()) return
+        if (newTab) openInNewTab(url) else {
+            val t = activeTab()
+            t.showHome = false
+            routes = emptyList()
+            val view = ensureWebView(t)
+            applyIdentity(t, view, url)
+            coverLoad(t, url)
+            t.deferredLoadGen += 1
+            if (view.isAttachedToWindow) {
+                t.deferredLoadUrl = null
+                view.loadUrl(url)
+            } else {
+                t.deferredLoadUrl = url
+                t.deferredLoadHeaders = emptyMap()
+            }
+            stopEditing()
+        }
+        collapser.collapse()
+    }
+
+    fun goHome() {
+        stopEditing()
+        sheet = null
+        if (showFind) closeFind()
+        routes = emptyList()
+        activeTab().showHome = true
+        persistTabs()
+    }
+
+    fun openDownloads() {
+        sheet = null
+        downloads.refreshSystemDownloads()
+        push(Route.Downloads)
+    }
+
+
+    fun liveBackSteps(v: WebView?): Int {
+        if (v == null) return 0
+        val list = runCatching { v.copyBackForwardList() }.getOrNull()
+        if (list != null && list.size > 0 && list.currentIndex > 0) {
+            val urls = (0 until list.size).map { idx -> list.getItemAtIndex(idx)?.url.orEmpty() }
+            val steps = com.seleneling.browser.tab.TabBackPolicy.backStepsToPreviousEntry(urls, list.currentIndex)
+            if (steps < 0) return steps
+        }
+        return if (webViewLiveCanGoBack(v)) -1 else 0
+    }
+
+    fun isTabLoading(t: BrowserTab): Boolean = t.progress in 0.01f..0.99f || t.navCover.covering
+
+    fun goBackIn(t: BrowserTab) {
+        val v = t.webView
+        val steps = liveBackSteps(v)
+        if (v != null && steps < 0) {
+            expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.HISTORY)
+            if (steps == -1) v.goBack() else v.goBackOrForward(steps)
+            return
+        }
+        // 页面正在加载中且无更早历史时：先停止加载，不直接跳回主页
+        if (v != null && isTabLoading(t)) {
+            runCatching { v.stopLoading() }
+            t.progress = 1f
+            t.navCover = t.navCover.onPageFinished()
+            return
+        }
+        t.canGoBack = false
+        val opener = t.openerId.takeIf { it.isNotBlank() }?.let { id -> tabs.firstOrNull { it.id == id } }
+        if (opener != null) {
+            closeTab(t)
+            switchTo(opener)
+        } else if (!t.showHome) {
+            t.showHome = true
+            persistTabs()
+        }
+    }
+
+    fun toggleTranslate(t: BrowserTab) {
+        if (t.showHome || !t.hasPage) {
+            toast(context, "当前不在网页中")
+            return
+        }
+        val v = t.webView ?: ensureWebView(t)
+        val tr = translators[t.id] ?: return
+        val cur = tabTranslateStates[t.id]
+        if (cur != null && cur.active) {
+            tr.restore(v)
+        } else {
+            tr.start(v, t.url)
+        }
+    }
+
+    fun destroyTabWebView(tab: BrowserTab) {
+        cancelPendingTabStateSave(tab.id)
+        tab.webView?.let { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+            runCatching { v.stopLoading(); v.destroy() }
+        }
+        tab.webView = null
+        tab.scripts = null
+        hitBridges.remove(tab.id)
+        translators.remove(tab.id)?.shutdown()
+        tabTranslateStates.remove(tab.id)
+    }
+
+    fun handleRenderProcessGone(view: android.webkit.WebView) {
+        val tab = tabs.firstOrNull { it.webView === view }
+        if (tab == null) {
+            // 对不上任何标签：只卸下并销毁这个 view，绝不改当前标签里还活着的 WebView
+            (view.parent as? ViewGroup)?.removeView(view)
+            runCatching { view.stopLoading(); view.destroy() }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val decision = com.seleneling.browser.crash.RenderProcessRecovery.decide(
+            matched = com.seleneling.browser.crash.RenderProcessRecovery.MatchedTab(
+                id = tab.id,
+                isCurrent = tab.id == activeId,
+                url = tab.url,
+                title = tab.title,
+            ),
+            now = now,
+            lastCrashAtMs = tab.lastRenderCrashAt,
+        )
+        tab.lastRenderCrashAt = now
+        tab.navCover = tab.navCover.onRenderProcessGone()
+        destroyTabWebView(tab)
+        tab.pendingUrl = decision.pendingUrl
+        tab.renderCrashUrl = decision.recoveryUrl
+        tab.renderCrashed = decision.showRecovery
+        if (decision.autoReload && decision.recoveryUrl.isNotEmpty()) {
+            val fresh = ensureWebView(tab)
+            val restoredHistory = runCatching { fresh.copyBackForwardList().size > 0 }.getOrDefault(false)
+            if (!restoredHistory) {
+                coverLoad(tab, decision.recoveryUrl)
+                runCatching { fresh.loadUrl(decision.recoveryUrl) }
+            }
+            tab.renderCrashed = false
+        }
+        if (tab.id == activeId) webSnapshot = null
+        reportWebViews()
+    }
+
+    fun reloadAfterRenderCrash() {
+        val tab = activeTab()
+        tab.renderCrashed = false
+        val url = tab.renderCrashUrl.ifBlank { tab.url }
+        if (url.isBlank()) return
+        val view = tab.webView ?: ensureWebView(tab)
+        tab.showHome = false
+        coverLoad(tab, url)
+        runCatching { view.loadUrl(url) }
+    }
+
+    fun dispatchCapsule(action: com.seleneling.browser.settings.CapsuleAction): com.seleneling.browser.settings.CapsuleActionResult {
+        val t = activeTab()
+        val view = t.webView
+        val result = when (action) {
+            com.seleneling.browser.settings.CapsuleAction.NONE -> com.seleneling.browser.settings.CapsuleActionResult.IGNORED
+            com.seleneling.browser.settings.CapsuleAction.BACK -> {
+                val openerOk = t.openerId.isNotBlank() && tabs.any { it.id == t.openerId }
+                when (
+                    com.seleneling.browser.tab.TabBackPolicy.decideWithNavigation(
+                        editing = false, showFind = false, showHome = t.showHome,
+                        canGoBack = liveBackSteps(t.webView) < 0, openerStillOpen = openerOk, loadingPendingNavigation = isTabLoading(t),
+                    )
+                ) {
+                    com.seleneling.browser.tab.TabBackAction.GO_BACK_IN_PAGE,
+                    com.seleneling.browser.tab.TabBackAction.STOP_LOADING,
+                    -> { goBackIn(t); com.seleneling.browser.settings.CapsuleActionResult.OK }
+                    com.seleneling.browser.tab.TabBackAction.GO_HOME -> { t.showHome = true; persistTabs(); com.seleneling.browser.settings.CapsuleActionResult.OK }
+                    com.seleneling.browser.tab.TabBackAction.CLOSE_AND_RETURN_TO_OPENER -> {
+                        val opener = tabs.firstOrNull { it.id == t.openerId }
+                        closeTab(t)
+                        opener?.let { switchTo(it) }
+                        com.seleneling.browser.settings.CapsuleActionResult.OK
+                    }
+                    else -> if (t.hasPage && !t.showHome) { t.showHome = true; persistTabs(); com.seleneling.browser.settings.CapsuleActionResult.OK } else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+                }
+            }
+            com.seleneling.browser.settings.CapsuleAction.FORWARD -> {
+                if (liveCanGoForward(t)) { goForwardIn(t); com.seleneling.browser.settings.CapsuleActionResult.OK }
+                else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.REFRESH -> {
+                if (view != null && t.hasPage) { reloadIn(t); pullRefreshing = true; com.seleneling.browser.settings.CapsuleActionResult.OK }
+                else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.NEW_TAB -> { newTab(); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.TAB_OVERVIEW -> { openOverview(); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.HISTORY -> { push(Route.History); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.DOWNLOADS -> { openDownloads(); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.TRANSLATE -> {
+                if (!t.hasPage || t.showHome) com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+                else { toggleTranslate(t); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            }
+            com.seleneling.browser.settings.CapsuleAction.BOOKMARKS -> { push(Route.Bookmarks); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.SHARE -> {
+                if (t.hasPage) { sharePage(); com.seleneling.browser.settings.CapsuleActionResult.OK }
+                else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.COPY_LINK -> {
+                val url = t.url.takeIf { it.isNotBlank() }
+                if (url != null) {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("落月", url))
+                    com.seleneling.browser.settings.CapsuleActionResult.OK
+                } else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.SCROLL_TOP -> {
+                if (view != null) {
+                    view.scrollTo(0, 0)
+                    runCatching { view.evaluateJavascript("window.scrollTo(0,0)", null) }
+                    pageScrollY = 0
+                    islandPageSnap.value = islandPageSnap.value.onScroll(
+                        0f,
+                        islandDensityRef[0],
+                        islandCanCollapseRef[0],
+                        userDriven = true,
+                    )
+                    com.seleneling.browser.settings.CapsuleActionResult.OK
+                } else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.HOME -> { goHome(); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.CLOSE_TAB -> { closeTab(t); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.REOPEN -> {
+                val url = t.url.takeIf { it.isNotBlank() }
+                if (url != null) { runCatching { val v = view ?: ensureWebView(t); coverLoad(t, url); v.loadUrl(url) }; com.seleneling.browser.settings.CapsuleActionResult.OK }
+                else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.FIND_IN_PAGE -> {
+                if (t.hasPage) { showFind = true; com.seleneling.browser.settings.CapsuleActionResult.OK }
+                else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
+            }
+            com.seleneling.browser.settings.CapsuleAction.NEW_INCOGNITO -> { onOpenIncognito(null); com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.MENU -> { focusManager.clearFocus(); refreshSnapshot(); sheet = Sheet.MENU; com.seleneling.browser.settings.CapsuleActionResult.OK }
+            com.seleneling.browser.settings.CapsuleAction.NIGHT_MODE -> {
+                settingsStore.update { it.copy(nightMode = !it.nightMode) }
+                com.seleneling.browser.settings.CapsuleActionResult.OK
+            }
+        }
+        if (result == com.seleneling.browser.settings.CapsuleActionResult.OK) {
+            action.doneFlash?.let { msg ->
+                pillFlash = msg
+                scope.launch {
+                    kotlinx.coroutines.delay(800)
+                    if (pillFlash == msg) pillFlash = null
+                }
+            }
+        }
+        return result
+    }
+
+    laterRenderGone[0] = { handleRenderProcessGone(it) }
+    laterDispatch[0] = { dispatchCapsule(it) }
+
+    fun openDownloadFile(item: DownloadItem) {
+        downloads.open(item)?.let { toast(context, it) }
+    }
+
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val edge = context.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
+            val picked = wallpaperStore.importFromPicker(uri, edge)
+            if (picked != null) push(Route.WallpaperPreview(picked)) else toast(context, "无法读取这张图片")
+        }
+    }
+
+    // 活动标签：没有 WebView 但要显示网页（恢复的标签 / 自定义主页）时创建
+    LaunchedEffect(tab.id, tab.showHome, tab.pendingUrl, tab.renderCrashed) {
+        if (tab.renderCrashed) return@LaunchedEffect
+        if (tab.webView == null && !tab.showHome) ensureWebView(tab)
+    }
+    // 0.3.2：应用内下载器的开始 / 完成 / 失败 → 底部提示
+    LaunchedEffect(downloader) { downloader.events.collect { downloadPrompt = it } }
+    LaunchedEffect(backgroundHintId) {
+        if (backgroundHintId != null) {
+            kotlinx.coroutines.delay(2000)
+            backgroundHintId = null
+        }
+    }
+    LaunchedEffect(openDownloadsRequest) {
+        if (openDownloadsRequest) { onOpenDownloadsHandled(); openDownloads() }
+    }
+    LaunchedEffect(undoPrompt) {
+        val p = undoPrompt ?: return@LaunchedEffect
+        val wait = (p.expiresAt - System.currentTimeMillis()).coerceAtLeast(0L)
+        kotlinx.coroutines.delay(wait + 1)
+        undoClose.expire()?.let { exp ->
+            heldForUndo.remove(exp.tabId)?.let { finalizeClosedTab(it) }
+            undoPrompt = null
+        }
+    }
+    fun releasePreviewDrawables() {
+        val d = previewAnim
+        previewAnim = null
+        (d as? android.graphics.drawable.Animatable)?.stop()
+        if (android.os.Build.VERSION.SDK_INT >= 28 && d is android.graphics.drawable.AnimatedImageDrawable) {
+            d.clearAnimationCallbacks()
+        }
+    }
+    LaunchedEffect(contextMenu) {
+        val model = contextMenu
+        if (model == null) {
+            releasePreviewDrawables()
+            previewBmp = null; previewLoading = false; previewFailed = false; previewBytes = null; previewHint = null
+            return@LaunchedEffect
+        }
+        releasePreviewDrawables()
+        previewBmp = null; previewFailed = false; previewBytes = null; previewHint = null
+        val hit = model.hit
+        val plan = com.seleneling.browser.preview.LongPressPreview.fromHit(hit, isIncognito)
+            ?: hit.posterUrl?.takeIf { it.isNotBlank() }?.let {
+                com.seleneling.browser.preview.MediaPreview.VideoPoster(it, hit.mediaUrl)
+            }
+        when (plan) {
+            is com.seleneling.browser.preview.MediaPreview.Placeholder -> {
+                previewLoading = false
+                previewFailed = true
+                previewHint = plan.reason
+                return@LaunchedEffect
+            }
+            is com.seleneling.browser.preview.MediaPreview.VideoFrameRequest -> {
+                previewLoading = true
+                val ua = defaultUserAgent ?: activeTab().webView?.settings?.userAgentString
+                val cookie = if (!isIncognito) {
+                    runCatching { android.webkit.CookieManager.getInstance().getCookie(plan.videoUrl) }.getOrNull()
+                } else null
+                val headers = com.seleneling.browser.preview.VideoFrameExtractor.headers(ua, cookie, isIncognito)
+                val result = com.seleneling.browser.preview.VideoFrameExtractor.grab(plan.videoUrl, headers, 900, 1200)
+                if (contextMenu !== model) return@LaunchedEffect
+                previewLoading = false
+                when (result) {
+                    is com.seleneling.browser.preview.LongPressPreview.FrameResult.FrameReady -> {
+                        previewBmp = result.bitmap
+                        previewFailed = false
+                    }
+                    else -> {
+                        previewFailed = true
+                    }
+                }
+                return@LaunchedEffect
+            }
+            is com.seleneling.browser.preview.MediaPreview.Image,
+            is com.seleneling.browser.preview.MediaPreview.VideoPoster -> {
+                val url = when (plan) {
+                    is com.seleneling.browser.preview.MediaPreview.Image -> plan.url
+                    is com.seleneling.browser.preview.MediaPreview.VideoPoster -> plan.posterUrl
+                    else -> null
+                }
+                if (url.isNullOrBlank()) {
+                    previewLoading = false
+                    previewFailed = true
+                    return@LaunchedEffect
+                }
+                // 0.3.13：① 命中内存 LRU 缓存（无痕模式不读不写缓存）直接瞬时出图
+                if (!isIncognito) {
+                    val cached = com.seleneling.browser.preview.PreviewDecoder.getCached(url)
+                    if (cached != null) {
+                        previewBmp = cached.bitmap
+                        previewBytes = cached.bytes
+                        previewLoading = false
+                        previewFailed = false
+                        return@LaunchedEffect
+                    }
+                }
+                previewLoading = true
+                // 0.3.13：② 优先从页面已渲染 <img> 离屏缩放取缩略图（同源/CORS 大图毫秒级出预览，避免重复拉原图）
+                val wv = tab.webView
+                if (wv != null && plan is com.seleneling.browser.preview.MediaPreview.Image) {
+                    val dataUrl = kotlinx.coroutines.withTimeoutOrNull(450L) {
+                        kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                            runCatching {
+                                wv.evaluateJavascript(
+                                    com.seleneling.browser.preview.LongPressPreview.captureImgThumbJs(url, 480)
+                                ) { raw ->
+                                    if (!cont.isActive) return@evaluateJavascript
+                                    val unquoted = runCatching {
+                                        if (raw != null && raw.startsWith("\"")) org.json.JSONTokener(raw).nextValue() as? String else raw
+                                    }.getOrNull()
+                                    cont.resume(unquoted?.takeIf { it.startsWith("data:image/") }, null)
+                                }
+                            }.onFailure { if (cont.isActive) cont.resume(null, null) }
+                        }
+                    }
+                    if (contextMenu !== model) return@LaunchedEffect
+                    if (!dataUrl.isNullOrBlank() && dataUrl.length <= 2 * 1024 * 1024) {
+                        val b64 = dataUrl.substringAfter("base64,", "")
+                        val decodedFast = if (b64.isNotBlank()) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching {
+                                    val arr = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                                    com.seleneling.browser.preview.PreviewDecoder.decodePreview(
+                                        arr,
+                                        com.seleneling.browser.preview.PreviewDecoder.PREVIEW_MAX_W,
+                                        com.seleneling.browser.preview.PreviewDecoder.PREVIEW_MAX_H,
+                                        mime = "image/jpeg",
+                                    )
+                                }.getOrNull()
+                            }
+                        } else null
+                        if (contextMenu !== model) return@LaunchedEffect
+                        if (decodedFast?.bitmap != null) {
+                            if (!isIncognito) {
+                                com.seleneling.browser.preview.PreviewDecoder.putCached(url, decodedFast.bitmap, null, "image/jpeg")
+                            }
+                            previewBmp = decodedFast.bitmap
+                            previewLoading = false
+                            previewFailed = false
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+                // 0.3.13：③ 跨域受限或视频封面回退原生流式拉取 + 降采样解码（720×960）并写入缓存
+                val cookie = if (!isIncognito) {
+                    runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
+                } else null
+                val ua = defaultUserAgent ?: activeTab().webView?.settings?.userAgentString
+                val referer = model.hit.pageUrl?.takeIf { it.isNotBlank() } ?: tab.url
+                val fetched = kotlinx.coroutines.withTimeoutOrNull(com.seleneling.browser.preview.LongPressPreview.IMAGE_TIMEOUT_MS) {
+                    com.seleneling.browser.preview.PreviewDecoder.fetch(
+                        url = url,
+                        cookie = cookie,
+                        referer = referer,
+                        userAgent = ua,
+                        sendCookie = !isIncognito,
+                        timeoutMs = com.seleneling.browser.preview.LongPressPreview.IMAGE_TIMEOUT_MS.toInt(),
+                    )
+                }
+                if (contextMenu !== model) return@LaunchedEffect
+                if (fetched == null) {
+                    previewLoading = false
+                    previewFailed = true
+                    return@LaunchedEffect
+                }
+                val (bytes, mime) = fetched
+                previewBytes = bytes.size.toLong()
+                val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.seleneling.browser.preview.PreviewDecoder.decodePreview(
+                        bytes,
+                        com.seleneling.browser.preview.PreviewDecoder.PREVIEW_MAX_W,
+                        com.seleneling.browser.preview.PreviewDecoder.PREVIEW_MAX_H,
+                        mime = mime,
+                    )
+                }
+                if (contextMenu !== model) {
+                    (decoded.animated as? android.graphics.drawable.Animatable)?.stop()
+                    return@LaunchedEffect
+                }
+                if (!isIncognito && decoded.bitmap != null && decoded.animated == null) {
+                    com.seleneling.browser.preview.PreviewDecoder.putCached(url, decoded.bitmap, bytes.size.toLong(), mime)
+                }
+                previewBmp = decoded.bitmap
+                previewAnim = decoded.animated
+                previewLoading = false
+                previewFailed = decoded.bitmap == null && decoded.animated == null
+            }
+            null -> {
+                previewLoading = false
+            }
+        }
+    }
+    LaunchedEffect(lifecycleOwner) {
+        if (!isIncognito) {
+            val adb = com.seleneling.browser.privacy.adblock.AdblockEngine.get(context)
+            adb.checkUpdatesIfDue(
+                (context.applicationContext as? com.seleneling.browser.LuoYueApplication)?.appScope
+                    ?: kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO),
+                onWifi = com.seleneling.browser.privacy.adblock.AdblockCatalog.isWifi(context),
+            )
+        }
+    }
+    var lastWebRtc by remember { mutableStateOf(settings.blockWebRtc) }
+    LaunchedEffect(settings.blockWebRtc) {
+        val on = settings.blockWebRtc
+        if (on == lastWebRtc) { lastWebRtc = on; return@LaunchedEffect }
+        lastWebRtc = on
+        if (on) {
+            tabs.forEach { tab ->
+                tab.webView?.let { injectWebRtc(it); runCatching { it.reload() } }
+            }
+        } else {
+            // document-start 脚本卸不掉，只能重建 WebView
+            tabs.forEach { tab ->
+                val url = tab.url
+                if (tab.webView != null && url.isNotBlank()) {
+                    destroyTabWebView(tab)
+                    tab.pendingUrl = url
+                    if (tab.id == activeId && !tab.showHome) ensureWebView(tab)
+                }
+            }
+        }
+    }
+    // 0.3.2：胶囊位置变了（布局 / 切标签）重新采一次亮度
+    LaunchedEffect(islandPill, activeId) { sampleIsland(force = true) }
+    // 脚本或开关变化：所有已创建的标签重新登记（下一次导航生效）
+    LaunchedEffect(installedScripts, scriptsAllowed) {
+        tabs.forEach { it.scripts?.apply(installedScripts, scriptsAllowed) }
+    }
+
+    // 夜间 / 无图 / 文字大小：改了立即作用到所有已创建的标签
+    LaunchedEffect(settings.nightMode, settings.noImages, settings.textZoom) {
+        val prefs = WebContentPrefs(settings.nightMode, settings.noImages, settings.textZoom)
+        tabs.forEach { t -> t.webView?.let { WebContentPrefsApplier.apply(it, prefs) } }
+    }
+    // 主屏快捷方式 / 外部链接：新开一个标签打开
+    LaunchedEffect(openUrlRequest) {
+        val url = openUrlRequest ?: return@LaunchedEffect
+        onOpenUrlHandled()
+        if (PageActions.isOpenableUrl(url)) {
+            val t = makeTab()
+            tabs += t
+            switchTo(t)
+            showOverview = false
+            navigate(url)
+        } else if (url.startsWith("content://", true)) {
+            // 0.3.3：其它应用发来的本地网页（text/html）：新标签直接加载
+            val t = makeTab()
+            tabs += t
+            switchTo(t)
+            showOverview = false
+            t.showHome = false
+            routes = emptyList()
+            val v = ensureWebView(t)
+            coverLoad(t, url)
+            v.loadUrl(url)
+        }
+    }
+
+    // 浏览层的返回：编辑 > 查找 > 网页后退 > 来源标签 / 主页。已在主页时不要再走 WebView 历史（会揭开已关页面）。
+    val openerStillOpen = tab.openerId.isNotBlank() && tabs.any { it.id == tab.openerId }
+    val browseBack = com.seleneling.browser.tab.TabBackPolicy.decideWithNavigation(
+        editing = editing, showFind = showFind, showHome = showHome,
+        canGoBack = liveBackSteps(tab.webView) < 0, openerStillOpen = openerStillOpen, loadingPendingNavigation = isTabLoading(tab),
+    )
+    // 先声明：应用内页面栈一次只 pop 一层。各页自己的 BackHandler（设置子页、书签文件夹等）后声明、优先处理。
+    BackHandler(enabled = routes.isNotEmpty()) { pop() }
+    BackHandler(enabled = route == null && browseBack != com.seleneling.browser.tab.TabBackAction.LEAVE) {
+        val t = activeTab()
+        when (
+            com.seleneling.browser.tab.TabBackPolicy.decideWithNavigation(
+                editing = editing, showFind = showFind, showHome = t.showHome,
+                canGoBack = liveBackSteps(t.webView) < 0,
+                openerStillOpen = t.openerId.isNotBlank() && tabs.any { it.id == t.openerId },
+                loadingPendingNavigation = isTabLoading(t),
+            )
+        ) {
+            com.seleneling.browser.tab.TabBackAction.STOP_EDITING -> stopEditing()
+            com.seleneling.browser.tab.TabBackAction.CLOSE_FIND -> closeFind()
+            com.seleneling.browser.tab.TabBackAction.GO_BACK_IN_PAGE,
+            com.seleneling.browser.tab.TabBackAction.STOP_LOADING,
+            -> goBackIn(t)
+            com.seleneling.browser.tab.TabBackAction.GO_HOME -> { t.showHome = true; persistTabs() }
+            com.seleneling.browser.tab.TabBackAction.CLOSE_AND_RETURN_TO_OPENER -> {
+                val opener = tabs.firstOrNull { it.id == t.openerId }
+                closeTab(t)
+                opener?.let { switchTo(it) }
+            }
+            com.seleneling.browser.tab.TabBackAction.LEAVE -> Unit
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { tabs.forEach { t -> t.webView?.let { TabSleepPolicy.sleep(it) } } }
+    }
+    // 全屏的返回优先级最高（后声明的 BackHandler 先收到）
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+
+    // 背景源：有页面时用网页快照（已模糊的小图），主页/快捷中心/设置用壁纸（预先模糊）
+    val onWallpaperScreen = route == null && showHome || route == Route.Hub || route == Route.Settings || route == Route.HomeCustomize || route == Route.TranslateSettings
+    val hasWallpaper = wallpaper !is WallpaperChoice.None
+    val wallpaperGlass by rememberWallpaperBackdrop(wallpaper, wallpaperImage, rootSize)
+    val baseColor = if (isIncognito) LyIncognitoBackground else LyBackground
+    val backdrop: GlassBackdrop? = when {
+        onWallpaperScreen && hasWallpaper -> wallpaperGlass
+        webVisible && webSnapshot != null -> webBackdrop(webSnapshot, baseColor)
+        else -> null
+    }
+    val statusBarDp = topBarInset()
+    val floatBottomDp = floatingBottomInset()
+
+    // —— Safari 式滚动收起（只在显示网页、没有编辑/查找/弹层/键盘时） ——
+    val pageKeyboard = imeTargetBottom() > 0.dp && !editing && !showFind && route == null
+    val collapseAllowed = webVisible && !editing && !showFind && sheet == null && option == null &&
+        (!pageKeyboard || (settings.dynamicToolbarActive && webVisible)) // 灵动工具栏不受网页键盘影响
+    // 0.2.9 灵动工具栏：工具栏在顶部、正在看网页时，工具栏常态收成灵动岛，状态栏隐藏（下滑可临时呼出）
+    // 主页也用展开的灵动工具栏（设计稿 46 / 49 扫码与编辑态）；收起只发生在浏览网页时
+    val islandMode = settings.dynamicToolbarActive && !fullscreen && route == null && !showOverview
+    // 离开网页（主页 / 二级页 / 标签总览）就退出全屏
+    LaunchedEffect(webVisible) { if (!webVisible) fullscreen = false }
+    SideEffect {
+        collapser.islandMode = islandMode
+        collapser.enabled = collapseAllowed
+        com.seleneling.browser.crash.CrashLogStore.noteCurrentPage(
+            tab.url.takeIf { tab.hasPage && !tab.showHome },
+            incognito = isIncognito || tab.isIncognito,
+        )
+    }
+    val hostView = LocalView.current
+    DisposableEffect(islandMode, fullscreen) {
+        val window = hostView.context.findActivity()?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, hostView)
+            when {
+                fullscreen -> {
+                    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                islandMode -> {
+                    controller.show(WindowInsetsCompat.Type.navigationBars())
+                    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                }
+                else -> controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose { }
+    }
+    // 0.3.2：状态栏图标深浅不再固定（以前启动时 SystemBarStyle.light 定死深色图标，深色主题 / 深色壁纸上看不清）：
+    // 灵动工具栏 → 跟胶囊下方网页亮度；壁纸页 → 跟壁纸顶部亮度；其它 → 跟主题。isAppearanceLightStatusBars = true 是深色图标。
+    val wallpaperTopLum = remember(wallpaperImage) {
+        wallpaperImage?.let { com.seleneling.browser.ui.chrome.wallpaperTopLuminance(it.asAndroidBitmap()) }
+    }
+    val themeDark = com.seleneling.browser.ui.theme.LocalLyPalette.current.isDark
+    themeIsDarkRef[0] = themeDark
+    val darkStatusIcons = when {
+        islandMode -> com.seleneling.browser.ui.chrome.IslandTransparent.darkInk(
+            islandLum ?: com.seleneling.browser.ui.chrome.IslandTransparent.fallbackLuminance(tab.themeTint, themeDark),
+        )
+        isIncognito -> false
+        onWallpaperScreen && hasWallpaper && wallpaperTopLum != null -> wallpaperTopLum > com.seleneling.browser.ui.chrome.IslandTransparent.THRESHOLD
+        else -> !themeDark
+    }
+    SideEffect {
+        val window = hostView.context.findActivity()?.window
+        if (window != null) WindowCompat.getInsetsController(window, hostView).isAppearanceLightStatusBars = darkStatusIcons
+    }
+    val topCutouts = rememberTopCutouts()
+
+    val chipBandGeometry = if (rootSize.width > 0f) {
+        com.seleneling.browser.search.QuickSwitch.bandGeometry(
+            rootSize.width, density.density, topCutouts.firstOrNull()?.left, topCutouts.firstOrNull()?.right,
+        )
+    } else null
+    val chipSides = if (rootSize.width > 0f) {
+        com.seleneling.browser.search.QuickSwitch.sideSlotsFromWindow(
+            rootSize.width, density.density, topCutouts.firstOrNull()?.left, topCutouts.firstOrNull()?.right,
+        )
+    } else com.seleneling.browser.search.QuickSwitch.SideSlots(3, 3)
+    // 设计稿 28：系统状态栏下拉区（max(24dp, 状态栏原高度)），把手区不伸进这里
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    val systemZonePx = com.seleneling.browser.ui.chrome.IslandGestures.systemZoneBottom(
+        androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility.getTop(density).toFloat(), density.density,
+    )
+    val topInsetPx = with(density) { statusBarDp.toPx() }
+    val islandReserve = if (islandMode && rootSize.width > 0f) {
+        with(density) { IslandLayout.reserve(rootSize.width, topInsetPx, topCutouts, density.density, settings.islandTuning).toDp() }
+    } else {
+        null
+    }
+    val islandBandPx = islandReserve?.let { with(density) { it.toPx() } } ?: 0f
+    islandBandPxRef[0] = islandBandPx
+    islandDensityRef[0] = density.density
+    islandExpandProgressRef[0] = islandExpandAnim.value
+    val islandPageTop = islandReserve?.let { it * islandExpandAnim.value }
+    LaunchedEffect(tab.id) {
+        collapser.reset()
+        pullRefreshing = false
+        pageScrollY = 0
+        islandPageSnap.value = com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap()
+        islandExpandAnim.snapTo(1f)
+        lastPageHeightRef[0] = -1
+        islandCanCollapseRef[0] = false
+        islandUserScrollRef[0] = false
+        islandRelayoutGuard[0] = false
+    }
+    LaunchedEffect(islandPageSnap.value.chrome, islandPageSnap.value.animating) {
+        if (!islandPageSnap.value.animating) return@LaunchedEffect
+        val target = if (islandPageSnap.value.chrome == com.seleneling.browser.ui.chrome.IslandTransparent.PageChrome.EXPANDED) 1f else 0f
+        islandExpandAnim.animateTo(
+            target,
+            androidx.compose.animation.core.tween(com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap.ANIM_MS),
+        )
+        islandPageSnap.value = islandPageSnap.value.onAnimationFinished()
+    }
+    LaunchedEffect(pullRefreshing, progress) {
+        if (pullRefreshing && progress !in 0.01f..0.99f) { delay(700); pullRefreshing = false }
+    }
+    LaunchedEffect(pullRefreshing) { if (pullRefreshing) { delay(10_000); pullRefreshing = false } }
+    val pullRefresh: () -> Unit = {
+        val view = activeTab().webView
+        if (view != null && activeTab().hasPage) { reloadIn(activeTab()); pullRefreshing = true }
+    }
+    LaunchedEffect(collapser.collapsed) {
+        if (collapser.collapsed) {
+            collapseAnim.animateTo(1f, tween(240))
+            // 0.3.13：手指仍在滚动时延后变更 WebView 容器 padding，避免网页坐标在手指下突跳造成误点击
+            var waited = 0
+            while (islandUserScrollRef[0] && waited < 600) {
+                delay(40)
+                waited += 40
+            }
+            reserveCollapsed = true // 动画且手势稳定后再放大网页区域
+        } else {
+            var waited = 0
+            while (islandUserScrollRef[0] && waited < 400) {
+                delay(40)
+                waited += 40
+            }
+            reserveCollapsed = false // 展开：网页区域让回来，工具栏再淡入
+            collapseAnim.animateTo(0f, tween(200))
+        }
+        collapser.markLayoutChanged()
+        delay(450)
+        refreshSnapshot()
+    }
+
+    ProvideGlass(enabled = glassOn, backdrop = backdrop, rootSize = rootSize) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(baseColor)
+                .onSizeChanged { rootSize = it.toSize() },
+        ) {
+            if (onWallpaperScreen && hasWallpaper) WallpaperLayer(wallpaper, wallpaperImage, Modifier.fillMaxSize())
+
+            // —— 网页层 + 主页/快捷中心 + 工具栏（0.2.6：网页永远不铺到工具栏/导航栏下面，见 WebChromeScaffold） ——
+            val chromeVisible = route == null || route == Route.Hub
+            val findOpen = showFind && route == null
+            val onPage = route == null && !showHome
+            val pageTint = if (webVisible) tab.themeTint else null
+            val lightIslandBand = islandMode && !isIncognito && !com.seleneling.browser.ui.theme.LocalLyPalette.current.isDark
+            val stripBackdrop = if (glassOn && webVisible && webSnapshot != null) webBackdrop(webSnapshot, baseColor) else null
+            val pageSecurity = when {
+                currentUrl.startsWith("https://", true) -> Security.SECURE
+                currentUrl.startsWith("http://", true) -> Security.INSECURE
+                else -> Security.NONE
+            }
+            val pageHost = if (onPage && hasPage) AddressInput.displayHost(currentUrl) else ""
+            WebChromeScaffold(
+                atTop = atTop,
+                webVisible = webVisible,
+                collapse = collapseAnim.value,
+                reserveCollapsed = reserveCollapsed,
+                pageKeyboard = pageKeyboard,
+                showChrome = chromeVisible && !editing && !fullscreen,
+                fullscreen = fullscreen && webVisible,
+                stripFill = { root, pageTopPx, _ ->
+                    val homeClear = showHome && route == null && (glassOn || hasWallpaper)
+                    if (homeClear) {
+                        // 0.3.11 设计稿 61：透明 / 玻璃 / 壁纸主页不要在条带上铺底色，把壁纸露出来。
+                    } else if (islandMode) {
+                        // 0.3.5（设计稿 39）：条带 0 模糊、不取顶边像素平均。
+                        // 静止时空隙只用 html/body 的 CSS 纯色；滚动后 pageTop 收到 0，条带不再涂色，网页从条带下经过。
+                        drawRect(baseColor, size = root)
+                        if (pageTopPx > 0f) {
+                            val darkPage = (pageCssBg?.let { com.seleneling.browser.ui.chrome.IslandTransparent.relativeLuminance(it) } ?: if (themeIsDarkRef[0]) 0f else 1f) < 0.5f
+                            val fill = com.seleneling.browser.ui.chrome.IslandTransparent.restBandColor(pageCssBg, darkPage)
+                            drawRect(fill, size = Size(root.width, pageTopPx))
+                        }
+                    } else if (lightIslandBand) {
+                        // 安卓设计复核：浅色主题灵动工具栏背后的顶部条带 = #F6F8FC（与网页一样亮，不淡染网页主题色）；玻璃时同样
+                        if (stripBackdrop != null) stripBackdrop.draw(this, root) else drawRect(baseColor, size = root)
+                        drawRect(com.seleneling.browser.ui.chrome.IslandBandLight, size = Size(root.width, pageTopPx))
+                    } else if (stripBackdrop != null) {
+                        // 玻璃：模糊网页快照（上下镜像延伸）+ 网页主题色淡染，胶囊后面仍是「玻璃里的网页」
+                        stripBackdrop.draw(this, root)
+                        pageTint?.let { drawRect(it.copy(alpha = 0.18f), size = root) }
+                    } else {
+                        drawRect(baseColor, size = root)
+                        if (!atTop || islandMode) { // 状态栏条 / 灵动岛那一条：网页主题色淡染
+                            val statusTint = pageTint?.copy(alpha = 0.18f)?.compositeOver(baseColor)
+                            if (statusTint != null) drawRect(statusTint, size = Size(root.width, pageTopPx))
+                        }
+                    }
+                },
+                onPagePositioned = {
+                    webTopLeft = it.positionInRoot()
+                    val h = it.size.height
+                    if (h != lastPageHeightRef[0]) {
+                        lastPageHeightRef[0] = h
+                        val view = activeTab().webView
+                        val y = (view?.scrollY ?: pageScrollY).toFloat()
+                        islandRelayoutGuard[0] = true
+                        islandPageSnap.value = islandPageSnap.value.acknowledgeRelayout(y)
+                        refreshIslandRange(view)
+                    }
+                },
+                page = {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx -> com.seleneling.browser.ui.chrome.HandleZoneFrame(ctx) },
+                        update = { frame ->
+                            // 0.3.1：胶囊下方 0–44dp 把手区下拉刷新——只在网页已滚到顶部时（DSH：页面中间往下拉是往回翻，刷新会丢掉阅读位置）；
+                            // 只拦 30° 内的竖直下拉并取消网页那边的触摸；不在顶部 / 横滑 / 上滑 / 点按照常给网页
+                            val pill = islandPill
+                            frame.zone = if (islandMode && collapser.collapsed && pill != null) {
+                                com.seleneling.browser.ui.chrome.IslandGestures.handleZone(pill, density.density, systemZonePx)
+                            } else {
+                                null
+                            }
+                            frame.onPull = { laterDispatch[0]?.invoke(settings.capsuleGestures.down) }
+                            frame.canPullOnDown = {
+                                val at = activeTab()
+                                val v = at.webView
+                                v != null && v.scrollY <= 0 && !v.canScrollVertically(-1) && pageScrollY <= 0
+                            }
+                            frame.canPull = {
+                                val at = activeTab()
+                                val v = at.webView
+                                v != null && v.scrollY <= 0 && !v.canScrollVertically(-1) &&
+                                    pageScrollY <= 0 && (hitBridges[at.id]?.touchScrollAtTop != false)
+                            }
+                            val view = tab.webView
+                            if (view == null || tab.renderCrashed) {
+                                // 渲染崩溃页：卸下 WebView，避免旧页从半透明层透出
+                                frame.removeAllViews()
+                                if (view != null) {
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    view.visibility = View.GONE
+                                }
+                            } else {
+                                val newlyAttached = frame.childCount != 1 || frame.getChildAt(0) !== view
+                                if (newlyAttached) {
+                                    frame.removeAllViews()
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                                    finder.attach()
+                                }
+                                view.visibility = if (webVisible) View.VISIBLE else View.INVISIBLE
+                                if (webVisible && newlyAttached) {
+                                    runCatching { view.onResume() }
+                                    view.invalidate()
+                                    view.postInvalidateOnAnimation()
+                                }
+                                // 0.3.13：新建 WebView 附着窗口后再发起首帧加载，避免 0x0 未附着导致首屏白屏
+                                val deferred = tab.deferredLoadUrl
+                                if (deferred != null) {
+                                    val headers = tab.deferredLoadHeaders
+                                    val gen = tab.deferredLoadGen
+                                    tab.deferredLoadUrl = null
+                                    tab.deferredLoadHeaders = emptyMap()
+                                    view.post {
+                                        if (tab.webView === view && tab.deferredLoadGen == gen && view.isAttachedToWindow) {
+                                            if (headers.isEmpty()) view.loadUrl(deferred) else view.loadUrl(deferred, headers)
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    // 0.3.7：新导航提交并首帧可见前，盖住 WebView 里残留的上一页画面（见 NavCover）
+                    val covering = tab.navCover.covering && webVisible && !tab.renderCrashed
+                    if (covering) {
+                        val coverColor = (if (tab.navCover.awaitingStart) null else pageCssBg) ?: Color(com.seleneling.browser.tab.NavCover.coverArgb(themeDark || settings.nightMode))
+                        Box(
+                            Modifier.fillMaxSize().background(coverColor)
+                                .testTag(NavCoverSpec.TAG),
+                        )
+                    }
+                    LaunchedEffect(tab.id, tab.navCover.shouldPoll, tab.navCover.waitingHistoryCommit) {
+                        while (tab.navCover.shouldPoll) {
+                            val wait = tab.navCover.nextPollDelay(android.os.SystemClock.uptimeMillis())
+                            kotlinx.coroutines.delay(wait)
+                            tab.navCover = tab.navCover.tick(android.os.SystemClock.uptimeMillis())
+                        }
+                    }
+                    val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress)
+                    if (barProgress != null && webVisible && !tab.renderCrashed) {
+                        LinearProgressIndicator(
+                            progress = { barProgress },
+                            modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                            color = LyAccent, trackColor = Color.Transparent,
+                        )
+                    }
+                    if (tab.renderCrashed && webVisible) {
+                        com.seleneling.browser.ui.crash.RenderCrashOverlay(
+                            onReload = { reloadAfterRenderCrash() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                },
+                middle = { chromeTop, chromeBottom ->
+                    val homePadding = if (atTop) {
+                        PaddingValues(top = (chromeTop - statusBarDp).coerceAtLeast(0.dp) + 8.dp, bottom = floatBottomDp + 8.dp)
+                    } else {
+                        PaddingValues(bottom = chromeBottom + 8.dp)
+                    }
+                    // —— 主页：收藏 / 空白（自定义网址模式下新标签直接加载网页） ——
+                    if (route == null && showHome && settings.homePageMode != HomePageMode.BLANK) {
+                        FavoritesHome(
+                            favorites = favorites, isIncognito = isIncognito, onWallpaper = hasWallpaper,
+                            transparent = glassOn || hasWallpaper,
+                            logoCornerPercent = settings.homeLogoCornerPercent,
+                            favoriteCornerPercent = settings.homeFavoriteCornerPercent,
+                            onOpen = { navigate(it.url) }, contentPadding = homePadding,
+                            onLogoClick = { push(Route.Hub) },
+                            onEdit = { bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.edit(it) },
+                            onCopyLink = { b ->
+                                toast(context, if (PageActions.copyLink(context, b.url)) "已复制链接" else "复制失败")
+                            },
+                            onShare = { b -> shareLink(b.url, b.title.ifBlank { "分享" }) },
+                            onRemoveFromHome = { b ->
+                                bookmarkRepo.updateBookmark(b.id, b.title, b.url, isFavorite = false)
+                                toast(context, "已移出主页")
+                            },
+                            onDelete = { b ->
+                                bookmarkRepo.remove(b.id)
+                                toast(context, "已删除书签")
+                            },
+                            onReorder = { ids -> bookmarkRepo.reorderFavorites(ids) },
+                        )
+                    }
+                    // —— 快捷中心（胶囊保留在其上方/下方） ——
+                    if (route == Route.Hub) {
+                        Box(Modifier.fillMaxSize().padding(top = if (atTop) (chromeTop - statusBarDp).coerceAtLeast(0.dp) else 0.dp)) {
+                            QuickHubScreen(
+                                onWallpaper = hasWallpaper,
+                                onBack = { pop() },
+                                contentPadding = if (atTop) PaddingValues(bottom = floatBottomDp + 8.dp) else PaddingValues(bottom = chromeBottom + 8.dp),
+                                onOpen = { entry ->
+                                    when (entry) {
+                                        HubEntry.FREQUENT -> push(Route.Frequent)
+                                        HubEntry.RECENT -> push(Route.Recent)
+                                        HubEntry.BOOKMARKS -> push(Route.Bookmarks)
+                                        HubEntry.HISTORY -> push(Route.History)
+                                        HubEntry.DOWNLOADS -> openDownloads()
+                                        HubEntry.READING_LIST -> push(Route.ReadingList)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                chrome = {
+                    val capsuleState = CapsuleState(
+                        host = pageHost,
+                        security = pageSecurity,
+                        loading = progress in 0.01f..0.99f,
+                        canBack = onPage && liveCanGoBack(tab),
+                        canForward = if (onPage) liveCanGoForward(tab) else route == null && showHome && hasPage,
+                        canShare = onPage && hasPage,
+                        tabCount = tabs.size,
+                        homeSelected = route == null && showHome,
+                        isIncognito = isIncognito,
+                        transparentBacking = route == null && showHome && (glassOn || hasWallpaper),
+                    )
+                    val capsuleActions = CapsuleActions(
+                        onHome = { goHome() },
+                        onStartEdit = { startEditing() },
+                        onSecurity = { sheet = Sheet.SHIELD },
+                        onReload = { if (progress in 0.01f..0.99f) stopIn(tab) else reloadIn(tab) },
+                        onBack = { goBackIn(tab) },
+                        onForward = {
+                            if (showHome && hasPage) tab.showHome = false else goForwardIn(tab)
+                        },
+                        onShare = { sharePage() },
+                        onTabs = { openOverview() },
+                        onMenu = { focusManager.clearFocus(); refreshSnapshot(); sheet = Sheet.MENU },
+                    )
+                    val chromeTint = if (onPage) tab.themeTint else null
+                    when {
+                        // 0.2.9：灵动工具栏展开态（设计稿 23）
+                        islandMode && islandReserve != null -> {
+                            val trState = if (!showHome && hasPage) tabTranslateStates[tab.id] else null
+                            val trColor = if (trState?.active == true) androidx.compose.ui.graphics.Color(translateConfig.effectiveMarkPalette().swatchArgb) else null
+                            DynamicToolbarExpanded(
+                                capsuleState, capsuleActions, cameraBand = islandReserve, style = settings.islandStyle,
+                                isHome = showHome && route == null,
+                                onScan = { openScanner() },
+                                chipLayout = com.seleneling.browser.search.QuickSwitch.layout(
+                                    settings.quickSwitchEngines, settings.searchEngine, chipSides,
+                                ),
+                                onEngineTap = { e -> useQuickEngine(e, newTab = false) },
+                                onEngineLongPress = { e -> useQuickEngine(e, newTab = true) },
+                                cutoutCenterWindowPx = topCutouts.firstOrNull()?.let { (it.left + it.right) / 2f },
+                                cutoutWidthPx = topCutouts.firstOrNull()?.let { it.right - it.left } ?: 0f,
+                                bandGeometry = chipBandGeometry,
+                                translateProgress = trState?.progressFraction,
+                                translateColor = trColor,
+                            )
+                        }
+                        // 顶部紧凑工具栏（设计稿 21）：主页 / 快捷中心 / 「顶部」模式浏览
+                        atTop -> TopCompactToolbar(capsuleState, capsuleActions, tint = chromeTint)
+                        else -> BottomCapsule(state = capsuleState, actions = capsuleActions, tint = chromeTint, atTop = false)
+                    }
+                },
+                collapsedChrome = {
+                    if (islandMode) {
+                        val trState = if (!showHome && hasPage) tabTranslateStates[tab.id] else null
+                        val trColor = if (trState?.active == true) androidx.compose.ui.graphics.Color(translateConfig.effectiveMarkPalette().swatchArgb) else null
+                        DynamicToolbarPill(
+                            url = if (onPage && hasPage) currentUrl else "", security = pageSecurity,
+                            style = settings.islandStyle, tuning = settings.islandTuning,
+                            progress = progress.takeIf { it in 0.01f..0.99f },
+                            cutouts = topCutouts, topInset = topInsetPx, position = settings.islandPosition,
+                            onPillRect = { r -> if (islandPill != r) islandPill = r },
+                            actions = IslandActions(
+                                onExpand = { collapser.expand() },
+                                onBack = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.BACK) },
+                                onForward = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.FORWARD) },
+                                onRefresh = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.REFRESH) },
+                                mapping = settings.capsuleGestures,
+                                onPerform = { dispatchCapsule(it) },
+                                flash = pillFlash,
+                            ),
+                            refreshing = pullRefreshing,
+                            translateProgress = trState?.progressFraction,
+                            translateColor = trColor,
+                        )
+                    } else {
+                        CollapsedCapsule(
+                            host = pageHost, security = pageSecurity,
+                            onExpand = { collapser.expand() },
+                            tint = if (onPage) tab.themeTint else null,
+                        )
+                    }
+                },
+                islandReserve = islandReserve,
+                islandEdgeToEdge = false,
+                islandPageTop = islandPageTop,
+                onDismissExpanded = if (islandMode && collapseAllowed) ({ collapser.collapse() }) else null,
+                bottomAccessory = if (findOpen) {
+                    {
+                        FindBar(
+                            query = findState.query, count = findState.matchCount, index = findState.activeIndex,
+                            onQuery = { finder.updateQuery(it) }, onNext = { finder.next() },
+                            onPrevious = { finder.previous() }, onClose = { closeFind() },
+                        )
+                    }
+                } else {
+                    null
+                },
+                overlay = {
+                    if (editing && chromeVisible) {
+                        var suggestions by remember { mutableStateOf(emptyList<com.seleneling.browser.data.Suggestion>()) }
+                        LaunchedEffect(field.text, history, bookmarks, isIncognito, settings.onlineSuggestions, settings.searchEngine) {
+                            val q = field.text
+                            val local = com.seleneling.browser.search.SearchSuggestions.local(q, history, bookmarks)
+                            suggestions = local
+                            val engine = settings.searchEngine
+                            if (!com.seleneling.browser.search.SearchSuggestions.canFetchOnline(q, engine, settings.onlineSuggestions, isIncognito)) return@LaunchedEffect
+                            kotlinx.coroutines.delay(com.seleneling.browser.search.SearchSuggestions.DEBOUNCE_MS)
+                            val online = kotlinx.coroutines.withTimeoutOrNull(com.seleneling.browser.search.SearchSuggestions.TIMEOUT_MS.toLong()) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.seleneling.browser.search.SearchSuggestions.fetch(engine, q, com.seleneling.browser.search.HttpsSuggestFetcher)
+                                }
+                            }
+                            if (online != null) suggestions = com.seleneling.browser.search.SearchSuggestions.merge(q, local, online)
+                        }
+                        EditingPanel(
+                            atTop = atTop, baseColor = if (islandMode) androidx.compose.ui.graphics.Color.Transparent else baseColor,
+                            modifier = Modifier.align(if (atTop) Alignment.TopCenter else Alignment.BottomCenter),
+                            flushTop = islandMode,
+                            suggestions = { SuggestionCard(field.text, suggestions, onPick = { s ->
+                                if (s.kind == com.seleneling.browser.data.SuggestionKind.SEARCH) search(s.target) else navigate(s.target)
+                            }, onFill = { filled ->
+                                field = field.copy(text = filled, selection = androidx.compose.ui.text.TextRange(filled.length))
+                            }) },
+                            capsule = {
+                                if (islandMode && islandReserve != null) {
+                                    com.seleneling.browser.ui.chrome.DynamicToolbarEditing(
+                                        field = field, isIncognito = isIncognito,
+                                        onFieldChange = { field = it },
+                                        onGo = { navigate(field.text) },
+                                        onCancel = { stopEditing() },
+                                        cameraBand = islandReserve,
+                                        style = settings.islandStyle,
+                                        chipLayout = com.seleneling.browser.search.QuickSwitch.layout(
+                                            settings.quickSwitchEngines, settings.searchEngine, chipSides,
+                                        ),
+                                        onEngineTap = { e -> useQuickEngine(e, newTab = false) },
+                                        onEngineLongPress = { e -> useQuickEngine(e, newTab = true) },
+                                        cutoutCenterWindowPx = topCutouts.firstOrNull()?.let { (it.left + it.right) / 2f },
+                                        cutoutWidthPx = topCutouts.firstOrNull()?.let { it.right - it.left } ?: 0f,
+                                        bandGeometry = chipBandGeometry,
+                                    )
+                                } else {
+                                    EditingCapsule(
+                                        field = field, isIncognito = isIncognito,
+                                        onFieldChange = { field = it },
+                                        onGo = { navigate(field.text) },
+                                        onCancel = { stopEditing() },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+
+            // —— 全屏页面 ——
+            when (val r = route) {
+                null, Route.Hub -> Unit
+                Route.ViewSource -> {
+                    val src = pageSource
+                    if (src == null) {
+                        pop()
+                    } else {
+                        com.seleneling.browser.ui.source.ViewSourceScreen(
+                            source = src,
+                            onBack = { pop(); pageSource = null },
+                            onFind = { pop(); pageSource = null; showFind = true; finder.attach() },
+                            onWallpaper = hasWallpaper,
+                        )
+                    }
+                }
+                Route.HomeCustomize -> com.seleneling.browser.ui.settings.HomeCustomizeScreen(
+                    logoPercent = settings.homeLogoCornerPercent,
+                    favoritePercent = settings.homeFavoriteCornerPercent,
+                    onLogoChange = { p -> settingsStore.update { it.copy(homeLogoCornerPercent = com.seleneling.browser.ui.home.HomeIconShape.clamp(p)) } },
+                    onFavoriteChange = { p -> settingsStore.update { it.copy(homeFavoriteCornerPercent = com.seleneling.browser.ui.home.HomeIconShape.clamp(p)) } },
+                    onReset = {
+                        settingsStore.update {
+                            it.copy(
+                                homeLogoCornerPercent = com.seleneling.browser.ui.home.HomeIconShape.DEFAULT_LOGO,
+                                homeFavoriteCornerPercent = com.seleneling.browser.ui.home.HomeIconShape.DEFAULT_FAVORITE,
+                            )
+                        }
+                    },
+                    onBack = { pop() },
+                    onWallpaper = hasWallpaper,
+                )
+                Route.Settings -> SettingsScreen(
+                    settings = settings,
+                    wallpaperName = wallpaper.name,
+                    onWallpaper = hasWallpaper,
+                    actions = SettingsActions(
+                        onBack = { pop() },
+                        onOption = { option = it },
+                        onUpdate = { settingsStore.update(it) },
+                        onWallpaper = { push(Route.Wallpaper) },
+                        onScripts = { push(Route.Scripts) },
+                        onVault = if (isIncognito) null else ({ push(Route.Vault) }),
+                        onExport = if (isIncognito) null else ({ push(Route.ExportData) }),
+                        onHomeCustomize = { push(Route.HomeCustomize) },
+                        onTranslate = { push(Route.TranslateSettings) },
+                        translateSummary = translateConfig.activeFreeEngine()?.let { "${it.label}（免费）" }
+                            ?: translateConfig.activeAiProvider()?.name
+                            ?: "谷歌翻译（免费）",
+                        onDefaultBrowser = {
+                            val intents = com.seleneling.browser.system.DefaultBrowser.requestIntents(context)
+                            val first = intents.firstOrNull()
+                            if (first != null && first.action == "android.app.role.action.REQUEST_ROLE") {
+                                runCatching { defaultBrowserLauncher.launch(first) }.onFailure {
+                                    com.seleneling.browser.system.DefaultBrowser.launch(context) { i -> context.startActivity(i) }
+                                }
+                            } else if (!com.seleneling.browser.system.DefaultBrowser.launch(context) { i -> context.startActivity(i) }) {
+                                toast(context, "没有找到系统的默认应用设置")
+                            }
+                        },
+                    ),
+                    isDefaultBrowser = isDefaultBrowser,
+                    restorePolicy = settings.restorePolicy,
+                )
+                // 0.3.7：与设置页同层（有壁纸 / 玻璃时透出背景，设计稿 43–45 glass）
+                Route.Vault -> com.seleneling.browser.ui.vault.VaultFlow(
+                    settings = settings,
+                    onUpdateSettings = { settingsStore.update(it) },
+                    onBack = { pop() },
+                    onOpenUrl = { openInNewTab(it) },
+                    onWallpaper = hasWallpaper,
+                )
+                Route.ExportData -> com.seleneling.browser.ui.export.ExportFlow(
+                    fingerprintSetting = settings.vaultFingerprint,
+                    onBack = { pop() },
+                    onWallpaper = hasWallpaper,
+                )
+                else -> Box(Modifier.fillMaxSize().background(baseColor)) {
+                    ProvideBackdrop(null) {
+                        when (r) {
+                            Route.Wallpaper -> WallpaperPickerScreen(
+                                current = wallpaper,
+                                onBack = { pop() },
+                                onPreview = { push(Route.WallpaperPreview(it)) },
+                                onPickFromGallery = {
+                                    pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                            )
+                            is Route.WallpaperPreview -> WallpaperPreviewScreen(
+                                choice = r.choice, favorites = favorites,
+                                onCancel = { wallpaperStore.discardPending(r.choice); pop() },
+                                onApply = { wallpaperStore.apply(r.choice); pop(); toast(context, "已应用壁纸「${r.choice.name}」") },
+                            )
+                            Route.Bookmarks -> BookmarksPage(
+                                undoVisible = libraryUndo != null,
+                                items = bookmarks,
+                                onBack = { pop() },
+                                onOpen = { navigate(it) },
+                                onUpdate = { bookmarkRepo.update(it) },
+                                onDelete = { id -> bookmarkRepo.removeForUndo(id)?.let { libraryUndo = LibraryUndo.OfBookmark(it) } },
+                                folders = bookmarkFolders,
+                                onCreateFolder = { name, parentId -> bookmarkRepo.createFolder(name, parentId) },
+                                onRenameFolder = { id, name -> bookmarkRepo.renameFolder(id, name) },
+                                onMoveFolder = { id, parentId -> bookmarkRepo.moveFolder(id, parentId) },
+                                onMoveBookmark = { id, folderId -> bookmarkRepo.moveBookmark(id, folderId) },
+                                onDeleteFolder = { id -> bookmarkRepo.deleteFolder(id) },
+                            )
+                            Route.History -> HistoryPage(
+                                undoVisible = libraryUndo != null,
+                                items = history,
+                                onBack = { pop() },
+                                onOpen = { navigate(it) },
+                                onDelete = { url -> historyRepo.removeForUndo(url)?.let { libraryUndo = LibraryUndo.OfHistory(it) } },
+                                onClear = { historyRepo.clear() },
+                            )
+                            Route.Recent -> RecentPage(
+                                undoVisible = libraryUndo != null,
+                                items = historyRepo.recent(20),
+                                onBack = { pop() },
+                                onOpen = { navigate(it) },
+                                onDelete = { url -> historyRepo.removeForUndo(url)?.let { libraryUndo = LibraryUndo.OfHistory(it) } },
+                            )
+                            Route.RecentlyClosed -> com.seleneling.browser.ui.pages.RecentlyClosedPage(
+                                items = closedStore.load(),
+                                onBack = { pop() },
+                                onOpen = { t ->
+                                    pop()
+                                    closedStore.remove(t.id)
+                                    openInNewTab(t.url)
+                                },
+                            )
+                            Route.Frequent -> FrequentPage(
+                                undoVisible = libraryUndo != null,
+                                items = historyRepo.frequent(20),
+                                onBack = { pop() },
+                                onOpen = { navigate(it) },
+                                onDelete = { url -> historyRepo.removeForUndo(url)?.let { libraryUndo = LibraryUndo.OfHistory(it) } },
+                            )
+                            Route.Downloads -> DownloadsPage(
+                                items = downloadItems,
+                                onBack = { pop() },
+                                onOpenFile = { openDownloadFile(it) },
+                                onDelete = { downloads.store.remove(it) },
+                                onRefresh = { downloads.refreshSystemDownloads() },
+                                onRetry = { item -> downloads.retry(item)?.let { toast(context, it) } },
+                                onCancel = { item -> downloads.cancel(item) },
+                            )
+                            Route.ReadingList -> ReadingListPage(
+                                items = readingList,
+                                onBack = { pop() },
+                                onOpen = { navigate(it) },
+                                onMarkRead = { url, read -> readingRepo.markRead(url, read) },
+                                onDelete = { readingRepo.remove(it) },
+                            )
+                            Route.Scripts -> ScriptManagerFlow(
+                                onBack = { pop() },
+                                documentStartSupported = ScriptRuntime.documentStartScriptSupported(),
+                            )
+                            Route.TranslateSettings -> com.seleneling.browser.ui.translate.TranslateSettingsScreen(
+                    config = translateConfig,
+                    maskedKeyFor = { id ->
+                        val raw = translateStore.keyStore.readKey(id).orEmpty()
+                        if (raw.isBlank()) "" else com.seleneling.browser.translate.TranslateUrlPolicy.maskApiKey(raw)
+                    },
+                    onBack = { pop() },
+                    onSelectEngine = { translateStore.setActiveEngine(it) },
+                    onChangeDisplayMode = { translateStore.setDisplayMode(it) },
+                    onChangeTargetLang = { translateStore.setTargetLang(it) },
+                    onChangeTextStyle = { style ->
+                        translateStore.setTextStyle(style)
+                        val cur = translateStore.current
+                        tabs.forEach { t ->
+                            t.webView?.let { wv -> translators[t.id]?.updateStyle(wv, style, cur.accentColor, cur.customMarkColorHex) }
+                        }
+                    },
+                    onChangeAccentColor = { accent ->
+                        translateStore.setAccentColor(accent)
+                        val cur = translateStore.current
+                        tabs.forEach { t ->
+                            t.webView?.let { wv -> translators[t.id]?.updateStyle(wv, cur.textStyle, accent, null) }
+                        }
+                    },
+                    onChangeCustomMarkColor = { hex ->
+                        translateStore.setCustomMarkColor(hex)
+                        val cur = translateStore.current
+                        tabs.forEach { t ->
+                            t.webView?.let { wv -> translators[t.id]?.updateStyle(wv, cur.textStyle, cur.accentColor, cur.customMarkColorHex) }
+                        }
+                    },
+                    onChangeAutoTranslateDynamic = { enabled ->
+                        translateStore.setAutoTranslateDynamic(enabled)
+                        tabs.forEach { t ->
+                            t.webView?.let { wv -> translators[t.id]?.updateAutoObserve(wv, enabled) }
+                        }
+                    },
+                    onChangeRememberSiteTranslations = { enabled ->
+                        translateStore.setRememberSiteTranslations(enabled)
+                    },
+                    memoryStats = remember(translateMemoryGen) { translateMemory.stats() },
+                    onClearMemory = {
+                        translateMemory.clearAll()
+                        translateMemoryGen++
+                    },
+                    onSavePreset = { id, baseUrl, model, key -> translateStore.savePresetOverride(id, baseUrl, model, key) },
+                    onSaveCustom = { existingId, name, baseUrl, model, proto, key ->
+                        translateStore.saveCustomProvider(existingId, name, baseUrl, model, proto, key) != null
+                    },
+                    onDeleteCustom = { translateStore.deleteCustomProvider(it) },
+                    onClearKey = { translateStore.clearProviderKey(it) },
+                    onTestConnection = { provider, typedKey ->
+                        val key = typedKey.ifBlank { translateStore.keyStore.readKey(provider.id).orEmpty() }
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            translateClient.testConnection(provider, key)
+                        }
+                    },
+                )
+                Route.Hub, Route.Settings, Route.Vault, Route.ExportData, Route.ViewSource, Route.HomeCustomize -> Unit
+                        }
+                    }
+                }
+            }
+
+            // —— 书签 / 历史左滑删除后的撤销条（约 5 秒） ——
+            libraryUndo?.let { u ->
+                if (route == Route.Bookmarks || route == Route.History || route == Route.Recent || route == Route.Frequent) {
+                    Box(Modifier.fillMaxSize()) {
+                        UndoBar(
+                            message = u.message, key = u,
+                            onUndo = {
+                                when (u) {
+                                    is LibraryUndo.OfBookmark -> bookmarkRepo.restore(u.removed)
+                                    is LibraryUndo.OfHistory -> historyRepo.restore(u.removed)
+                                }
+                                libraryUndo = null
+                            },
+                            onTimeout = { if (libraryUndo === u) libraryUndo = null },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
+            }
+
+            // —— 0.3.9 关闭标签撤销条（设计稿 54） ——
+            undoPrompt?.let { p ->
+                if (route == null && !showOverview) {
+                    Box(Modifier.fillMaxSize()) {
+                        com.seleneling.browser.ui.components.TabUndoBar(
+                            message = p.label(),
+                            key = p,
+                            url = p.url,
+                            title = p.title,
+                            onUndo = { undoLastClose() },
+                            onTimeout = { /* LaunchedEffect(undoPrompt) 到期清理 */ },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
+            }
+
+            // —— 0.3.2 下载提示（设计稿 32）：底栏上方 12dp，三态共用一个位置，新提示替换旧提示 ——
+            downloadPrompt?.let { ev ->
+                val ui = com.seleneling.browser.ui.downloads.DownloadPromptUi.from(ev)
+                LaunchedEffect(ev) {
+                    kotlinx.coroutines.delay(ui.durationMs)
+                    if (downloadPrompt === ev) downloadPrompt = null
+                }
+                val barGap = if (!atTop && route == null && !showOverview) 76.dp else 12.dp
+                Box(Modifier.fillMaxSize()) {
+                    com.seleneling.browser.ui.downloads.DownloadPromptBar(
+                        ui = ui,
+                        onClick = { downloadPrompt = null; openDownloads() },
+                        onAction = {
+                            downloadPrompt = null
+                            when (ev) {
+                                is com.seleneling.browser.download.DownloadEvent.Started -> openDownloads()
+                                is com.seleneling.browser.download.DownloadEvent.Completed ->
+                                    downloads.store.get(ev.item.id)?.let { openDownloadFile(it) }
+                                is com.seleneling.browser.download.DownloadEvent.Failed ->
+                                    downloads.retry(ev.item)?.let { toast(context, it) }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = com.seleneling.browser.ui.components.floatingBottomInset() + barGap),
+                    )
+                }
+            }
+
+            // —— 0.3.2 脚本链接：「安装脚本？」面板（设计稿 30 / 30b / 31） ——
+            scriptSession?.let { s ->
+                com.seleneling.browser.ui.scripts.ScriptLinkHost(
+                    session = s, store = scriptStore, scope = scope, context = context,
+                    onOpenNormally = { url -> openScriptLinkNormally(activeTab().webView, url, s.referer) },
+                    onMessage = { toast(context, it) },
+                    onClose = { if (scriptSession === s) scriptSession = null },
+                )
+            }
+
+            // —— 标签总览 ——
+            if (showOverview) ProvideBackdrop(if (hasWallpaper) wallpaperGlass else null) {
+                TabOverview(
+                    tabs = tabs, activeId = activeId, isIncognito = isIncognito,
+                    onSelect = { switchTo(it); showOverview = false },
+                    onClose = { closeTab(it) },
+                    onNewTab = { newTab() },
+                    onDone = { showOverview = false },
+                    onSwitchMode = { incognito ->
+                        showOverview = false
+                        if (incognito) onOpenIncognito(null) else onOpenNormal()
+                    },
+                    onTabGroups = { toast(context, "标签组将在后续版本提供") },
+                    onWallpaper = hasWallpaper,
+                    wallpaper = { WallpaperLayer(wallpaper, wallpaperImage, Modifier.fillMaxSize()) },
+                )
+            }
+
+            // —— 弹层 ——
+            when (sheet) {
+                Sheet.MENU -> MainMenuSheet(
+                    cells = mainMenuCells(
+                        MainMenuState(
+                            isIncognito = isIncognito,
+                            desktopMode = tab.desktopMode || settings.desktopModePolicy == DesktopModePolicy.ALWAYS,
+                            siteProtection = hasPage && settings.isProtectionActive(currentHost),
+                            hasPage = hasPage && route == null && !showHome,
+                            nightMode = settings.nightMode,
+                            noImages = settings.noImages,
+                            include039Cells = true,
+                            httpPage = com.seleneling.browser.source.ViewSource.isHttpPage(currentUrl) && hasPage && route == null && !showHome,
+                            adblockBadge = com.seleneling.browser.privacy.adblock.AdblockCatalog.menuBadge(
+                                com.seleneling.browser.privacy.adblock.AdblockEngine.get(context).easylistReady(),
+                                tab.adblockBlockedCount,
+                            ),
+                            includeTranslateCell = true,
+                            translating = tabTranslateStates[tab.id]?.active == true,
+                        ),
+                        MainMenuActions(
+                            onIncognito = {
+                                if (isIncognito) toast(context, "当前已是隐身窗口")
+                                else { sheet = null; onOpenIncognito(null) }
+                            },
+                            onDesktopMode = {
+                                if (settings.desktopModePolicy == DesktopModePolicy.ALWAYS) {
+                                    toast(context, "设置里电脑模式为「始终电脑版」")
+                                } else {
+                                    tab.desktopMode = !tab.desktopMode
+                                    webView?.let { applyIdentity(tab, it, it.url); if (hasPage) reloadIn(tab) }
+                                }
+                            },
+                            onSiteProtection = {
+                                val host = currentHost ?: return@MainMenuActions
+                                if (!settings.blockTrackers) {
+                                    settingsStore.update { it.copy(blockTrackers = true, protectionExemptHosts = it.protectionExemptHosts - host) }
+                                } else {
+                                    settingsStore.setSiteProtection(host, !settings.isProtectionActive(host))
+                                }
+                                reloadIn(tab)
+                            },
+                            onFindInPage = { sheet = null; showFind = true; finder.attach() },
+                            onAddBookmark = {
+                                sheet = null
+                                if (bookmarkRepo.findByUrl(currentUrl) != null) toast(context, "已在收藏中")
+                                else bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.add(
+                                    pageTitle, currentUrl, isFavorite = true,
+                                )
+                            },
+                            onNightMode = {
+                                val on = !settings.nightMode
+                                settingsStore.update { it.copy(nightMode = on) }
+                                toast(context, if (on) "已开启夜间模式" else "已关闭夜间模式")
+                            },
+                            onNoImages = {
+                                val on = !settings.noImages
+                                settingsStore.update { it.copy(noImages = on) }
+                                toast(context, if (on) "已开启无图模式，网页图片不再加载" else "已关闭无图模式")
+                            },
+                            onShare = { sheet = null; sharePage() },
+                            onCopyLink = {
+                                sheet = null
+                                toast(context, if (PageActions.copyLink(context, currentUrl)) "已复制链接" else "复制失败")
+                            },
+                            onRefresh = { sheet = null; reloadIn(tab) },
+                            onFullscreen = {
+                                sheet = null
+                                fullscreen = true
+                                toast(context, "已进入全屏，按返回键退出")
+                            },
+                            onTextSize = { sheet = Sheet.TEXT_SIZE },
+                            onSavePage = {
+                                sheet = null
+                                val v = webView
+                                if (v == null) toast(context, "没有可保存的网页")
+                                else PageActions.savePage(context, v, pageTitle, currentUrl, isIncognito) { msg -> toast(context, msg) }
+                            },
+                            onAddToHome = {
+                                sheet = null
+                                val url = currentUrl
+                                val title = pageTitle
+                                scope.launch {
+                                    // 隐身窗口不为快捷方式去联网取站点图标，直接用首字图块
+                                    val icon = if (isIncognito) null else kotlinx.coroutines.withTimeoutOrNull(2500) {
+                                        runCatching { com.seleneling.browser.data.favicon.FaviconRepository.from(context).load(url) }.getOrNull()
+                                    }
+                                    PageActions.addToHome(context, title, url, icon)?.let { toast(context, it) }
+                                }
+                            },
+                            onScripts = { sheet = null; push(Route.Scripts) },
+                            onBookmarks = { sheet = null; push(Route.Bookmarks) },
+                            onHistory = { sheet = null; push(Route.History) },
+                            onDownloads = { openDownloads() },
+                            onTranslate = { sheet = null; toggleTranslate(tab) },
+                            onTranslateSettings = { sheet = null; push(Route.TranslateSettings) },
+                            onSettings = { sheet = null; push(Route.Settings) },
+                            onViewSource = {
+                                sheet = null
+                                capturePageSource()
+                            },
+                            onAdblock = { sheet = Sheet.SITE_ADBLOCK },
+                            onExit = {
+                                sheet = null
+                                context.findActivity()?.finishAndRemoveTask()
+                            },
+                        ),
+                    ),
+                    onDismiss = { sheet = null },
+                    host = if (hasPage && route == null && !showHome) AddressInput.displayHost(currentUrl) else null,
+                )
+                Sheet.SITE_ADBLOCK -> {
+                    val host = currentHost.orEmpty()
+                    val engine = com.seleneling.browser.privacy.adblock.AdblockEngine.get(context)
+                    com.seleneling.browser.ui.adblock.SiteAdblockSheet(
+                        host = host.ifBlank { "此网站" },
+                        blocking = host.isNotBlank() && !engine.isSiteAllowed(host) && engine.isEnabled(),
+                        onToggle = { on ->
+                            if (host.isNotBlank()) {
+                                engine.setAllowHost(host, allow = !on)
+                                if (on && !engine.isEnabled()) engine.setEnabled(true)
+                                reloadIn(tab)
+                            }
+                        },
+                        onDismiss = { sheet = null },
+                    )
+                }
+                Sheet.TEXT_SIZE -> TextSizeSheet(
+                    zoom = settings.textZoom,
+                    onZoom = { z -> settingsStore.update { it.copy(textZoom = TextZoom.clamp(z)) } },
+                    onDismiss = { sheet = null },
+                )
+                Sheet.SHIELD -> LyBottomSheet(title = "拦截明细", onDismiss = { sheet = null }) {
+                    val active = settings.isProtectionActive(currentHost)
+                    val blockedHosts = tab.blockedHosts
+                    ListRow(
+                        if (active) "本页已拦截 ${blockedHosts.size} 个跟踪主机" else "本站已关闭站点防护",
+                        if (currentUrl.startsWith("https://", true)) "安全连接（HTTPS）" else "非安全连接",
+                    ) {}
+                    if (active && blockedHosts.isEmpty()) ListRow("本页还没有拦截记录", null) {}
+                    blockedHosts.forEach { ListRow(it, null) {} }
+                }
+                null -> Unit
+            }
+            option?.let { opt ->
+                SettingsOptionSheet(
+                    option = opt,
+                    settings = settings,
+                    onUpdate = { settingsStore.update(it) },
+                    onDismiss = { option = null },
+                    onClearData = { selection ->
+                        val plan = planBrowsingDataClear(selection, isIncognito)
+                        if (plan.history) {
+                            historyRepo.clear()
+                            tabs.forEach { it.webView?.clearHistory() }
+                        }
+                        if (plan.cache) tabs.forEach { it.webView?.clearCache(true) }
+                        // Cookie / 网站数据只清普通配置：隐身进程绝不调用这两个 API，
+                        // 隐身数据由独立 Profile / 独立进程关闭时自行丢弃。
+                        if (plan.cookies) {
+                            CookieManager.getInstance().removeAllCookies(null)
+                            CookieManager.getInstance().flush()
+                        }
+                        if (plan.siteData) WebStorage.getInstance().deleteAllData()
+                        toast(context, "已清除所选数据")
+                    },
+                )
+            }
+
+            // 0.3.7 设计稿 42：登录后保存密码卡片（与恢复卡片同一位置、同一套样式）
+            val offer = savePrompt
+            val showSave = offer != null && offer.first.tabId == activeId && pendingRestore == null && route == null && !showOverview && !isIncognito
+            val saveActivity = remember(context) { context.findFragmentActivity() }
+            var saveRevealed by remember { mutableStateOf(false) }
+            androidx.compose.runtime.DisposableEffect(saveActivity, showSave, saveRevealed) {
+                com.seleneling.browser.vault.SecureWindow.set(saveActivity, showSave && saveRevealed, "save-card")
+                onDispose { com.seleneling.browser.vault.SecureWindow.set(saveActivity, false, "save-card") }
+            }
+            if (showSave && offer != null) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = com.seleneling.browser.ui.components.floatingBottomInset())) {
+                    com.seleneling.browser.ui.vault.SavePasswordCard(
+                        prompt = offer.second,
+                        onSave = { username ->
+                            val c = offer.first
+                            runCatching { vaultLazy.value.save(c.origin, c.pageUrl, username, c.password) }
+                                .onSuccess { toast(context, if (offer.second.isUpdate) "已更新密码" else "已保存到密码保险箱") }
+                            savePrompt = null
+                        },
+                        onDismiss = { if (savePrompt === offer) savePrompt = null },
+                        onNever = {
+                            runCatching { vaultLazy.value.addNever(offer.first.origin) }
+                            savePrompt = null
+                        },
+                        onRevealedChange = { saveRevealed = it },
+                    )
+                }
+            }
+            val held = pendingRestore
+            if (held != null && route == null && !showOverview) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = com.seleneling.browser.ui.components.floatingBottomInset())) {
+                    com.seleneling.browser.ui.contextmenu.RestoreAskCard(
+                        state = held,
+                        rememberChoice = restoreRemember,
+                        onRememberChange = { restoreRemember = it },
+                        onRestore = { applyRestore() },
+                        onSkip = { skipRestore() },
+                        onTimeout = { skipRestore(fromTimeout = true) },
+                    )
+                }
+            }
+
+            if (scanOpen) {
+                com.seleneling.browser.ui.scan.ScanScreen(
+                    hasCamera = !scanAlbumOnly,
+                    onClose = { scanOpen = false },
+                    onOpenUrl = { u -> scanOpen = false; navigate(u) },
+                    onSearch = { q -> scanOpen = false; search(q) },
+                    onCopy = { text ->
+                        com.seleneling.browser.ui.settings.copyText(context, text)
+                        toast(context, "已复制")
+                    },
+                )
+            }
+
+                        backgroundHintId?.let { hid ->
+                if (contextMenu == null) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = com.seleneling.browser.ui.components.floatingBottomInset() + 8.dp)) {
+                        com.seleneling.browser.ui.contextmenu.BackgroundOpenHint(
+                            onView = {
+                                tabs.find { it.id == hid }?.let { switchTo(it) }
+                                backgroundHintId = null
+                            },
+                            subtitle = tabs.find { it.id == hid }?.let { com.seleneling.browser.tab.RestoreLogic.siteName(it.url, it.title) },
+                        )
+                    }
+                }
+            }
+            contextMenu?.let { model ->
+                com.seleneling.browser.ui.contextmenu.ContextMenuOverlay(
+                    model = model,
+                    onAction = { handleContextAction(it) },
+                    onDismiss = { contextMenu = null; showSpeedPicker = false; contextBackdrop = null; releasePreviewDrawables(); previewBmp = null; previewHint = null },
+                    touchPx = contextTouch,
+                    backdrop = contextBackdrop,
+                    imagePreview = previewBmp,
+                    animatedPreview = previewAnim,
+                    previewLoading = previewLoading,
+                    previewFailed = previewFailed,
+                    previewBytes = previewBytes,
+                    previewHint = previewHint,
+                    onPreviewClick = {
+                        when (model.hit.kind) {
+                            com.seleneling.browser.contextmenu.HitKind.IMAGE,
+                            com.seleneling.browser.contextmenu.HitKind.IMAGE_LINK ->
+                                model.hit.imageUrl?.let { openInNewTab(it, allowDataImage = true) }
+                            com.seleneling.browser.contextmenu.HitKind.VIDEO,
+                            com.seleneling.browser.contextmenu.HitKind.AUDIO ->
+                                model.hit.mediaUrl?.let { openInNewTab(it) }
+                            else -> Unit
+                        }
+                        contextMenu = null
+                        showSpeedPicker = false
+                        contextBackdrop = null
+                        releasePreviewDrawables()
+                        previewBmp = null
+                        previewHint = null
+                    },
+                    glass = glassOn,
+                    showSpeedPicker = showSpeedPicker,
+                    onPickRate = { rate ->
+                        val js = "document.querySelectorAll('video,audio').forEach(function(v){v.playbackRate=$rate;});"
+                        activeTab().webView?.evaluateJavascript(js, null)
+                        showSpeedPicker = false
+                        contextMenu = null
+                        contextBackdrop = null
+                    },
+                    playbackRate = 1.0,
+                )
+            }
+            externalPrompt?.let { prompt ->
+                com.seleneling.browser.ui.home.ExternalAppDialog(
+                    appLabel = prompt.appLabel,
+                    url = prompt.url,
+                    onCancel = { externalPrompt = null },
+                    onOpen = {
+                        val intent = prompt.intent
+                        val fallback = prompt.fallbackUrl
+                        externalPrompt = null
+                        when (val result = com.seleneling.browser.nav.ExternalAppLinks.attemptLaunch(intent, fallback) { context.startActivity(it) }) {
+                            is com.seleneling.browser.nav.ExternalAppLinks.LaunchResult.Started -> Unit
+                            is com.seleneling.browser.nav.ExternalAppLinks.LaunchResult.Fallback -> laterNavigate[0]?.invoke(result.url)
+                            com.seleneling.browser.nav.ExternalAppLinks.LaunchResult.NotInstalled ->
+                                toast(context, com.seleneling.browser.nav.ExternalAppLinks.TOAST_NOT_INSTALLED)
+                        }
+                    },
+                )
+            }
+            bookmarkEditor?.let { req ->
+                com.seleneling.browser.ui.home.BookmarkEditorDialog(
+                    request = req,
+                    onDismiss = { bookmarkEditor = null },
+                    onSave = { title, url, favorite ->
+                        bookmarkEditor = null
+                        if (req.id != null) {
+                            bookmarkRepo.updateBookmark(req.id, title, url, favorite)
+                            toast(context, "已保存")
+                        } else {
+                            bookmarkRepo.add(title, url, favorite = favorite)
+                            toast(context, "已添加到收藏")
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    pendingSheet?.let { (item, request, ui) ->
+        com.seleneling.browser.ui.downloads.DownloadConfirmSheet(
+            ui,
+            onCancel = { pendingSheet = null },
+            onConfirm = { name ->
+                pendingSheet = null
+                val finalName = if (name == item.fileName) item.fileName
+                else com.seleneling.browser.download.DownloadNames.uniquify(name, downloads.store.existingFileNamesLowercase())
+                startConfirmedDownload(item.copy(fileName = finalName), request)
+            },
+        )
+    }
+    notice?.let { message ->
+        ConfirmDialog(
+            title = "隐身模式",
+            text = message,
+            confirm = "知道了",
+            dismissVisible = false,
+            onConfirm = { notice = null },
+            onDismiss = { notice = null },
+        )
+    }
+}
+
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissVisible: Boolean = true,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirm) } },
+        dismissButton = if (dismissVisible) {
+            { TextButton(onClick = onDismiss) { Text("取消") } }
+        } else {
+            null
+        },
+    )
+}
+
+/** 菜单「文字大小」：底部弹层滑块 50%–200%（步进 10%），实时作用到所有标签，持久化。 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun TextSizeSheet(zoom: Int, onZoom: (Int) -> Unit, onDismiss: () -> Unit) {
+    LyBottomSheet(title = "文字大小", onDismiss = onDismiss, trailing = "$zoom%") {
+        Text(
+            "落月浏览器 · 预览文字大小", color = com.seleneling.browser.ui.theme.LyText,
+            fontSize = (15f * zoom / 100f).sp, modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+        )
+        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("A", color = com.seleneling.browser.ui.theme.LyTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
+            androidx.compose.material3.Slider(
+                value = zoom.toFloat(),
+                onValueChange = { onZoom(Math.round(it)) },
+                valueRange = TextZoom.MIN.toFloat()..TextZoom.MAX.toFloat(),
+                steps = (TextZoom.MAX - TextZoom.MIN) / TextZoom.STEP - 1,
+                modifier = Modifier.weight(1f),
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = Color.White, activeTrackColor = Color(0xFF0A84FF),
+                    inactiveTrackColor = Color(0xFF0A84FF).copy(alpha = 0.15f),
+                    activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent,
+                ),
+            )
+            Text("A", color = com.seleneling.browser.ui.theme.LyTextSecondary, fontSize = 20.sp, modifier = Modifier.padding(horizontal = 6.dp))
+        }
+        TextButton(onClick = { onZoom(TextZoom.DEFAULT) }, enabled = zoom != TextZoom.DEFAULT, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("恢复默认 100%")
+        }
+    }
+}
+
+private fun toast(context: android.content.Context, message: String) {
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+
+/** 把图片写到 cache/share，返回 FileProvider Uri（复制到剪贴板 / 分享用）。 */
+private fun cacheMedia(context: android.content.Context, url: String, referer: String?): android.net.Uri? {
+    val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+    val name = (com.seleneling.browser.contextmenu.PageHits.fileNameOf(url) ?: "image").substringAfterLast('/').ifBlank { "image" }
+    val file = java.io.File(dir, System.currentTimeMillis().toString() + "-" + name.filter { it.isLetterOrDigit() || it == '.' || it == '-' }.ifBlank { "image" })
+    try {
+        if (url.startsWith("data:", true)) {
+            val decoded = com.seleneling.browser.contextmenu.DataUris.decode(url) ?: return null
+            file.writeBytes(decoded.bytes)
+        } else if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 20_000
+            referer?.takeIf { it.startsWith("http") }?.let { conn.setRequestProperty("Referer", it) }
+            runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()?.let { conn.setRequestProperty("Cookie", it) }
+            conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
+        } else return null
+        return androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+    } catch (_: Exception) {
+        file.delete()
+        return null
+    }
+}
+
+/** 0.3.7：盖板测试标签。 */
+object NavCoverSpec {
+    const val TAG = "nav-cover"
+}

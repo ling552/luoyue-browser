@@ -1,0 +1,1407 @@
+package com.seleneling.browser.ui.pages
+
+import java.util.TimeZone
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
+import com.seleneling.browser.ui.components.UNDO_DURATION_MS
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.seleneling.browser.data.Bookmark
+import com.seleneling.browser.data.BookmarkFolder
+import com.seleneling.browser.data.BookmarkGrouping
+import com.seleneling.browser.data.BookmarkTree
+import com.seleneling.browser.data.FavoriteTiles
+import com.seleneling.browser.data.HistoryEntry
+import com.seleneling.browser.data.HistoryGrouping
+import com.seleneling.browser.data.PinyinMatcher
+import com.seleneling.browser.data.ReadingListItem
+import com.seleneling.browser.data.SuggestionEngine
+import com.seleneling.browser.download.DownloadDates
+import com.seleneling.browser.download.DownloadItem
+import com.seleneling.browser.download.DownloadSpeedTracker
+import com.seleneling.browser.download.DownloadSpeeds
+import com.seleneling.browser.download.DownloadPresentation
+import com.seleneling.browser.download.DownloadStatus
+import com.seleneling.browser.ui.components.EmptyHint
+import com.seleneling.browser.ui.components.floatingBottomInset
+import com.seleneling.browser.ui.components.FullPage
+import com.seleneling.browser.ui.components.LyBottomSheet
+import com.seleneling.browser.ui.glass.GlassStyle
+import com.seleneling.browser.ui.glass.GlassSurface
+import com.seleneling.browser.ui.icons.LyIcon
+import com.seleneling.browser.ui.icons.LyIcons
+import com.seleneling.browser.ui.theme.LyAccent
+import com.seleneling.browser.ui.theme.LyDivider
+import com.seleneling.browser.ui.theme.LyField
+import com.seleneling.browser.ui.theme.LySurface
+import com.seleneling.browser.ui.theme.LyText
+import com.seleneling.browser.ui.theme.LyTextSecondary
+import com.seleneling.browser.ui.theme.LyTextTertiary
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/*
+ * 快捷中心 / 菜单进入的资料页。
+ * 书签、历史、最近、常用共用 Safari 式浅色分组列表：玻璃卡片 + 分组标题 + 左滑删除。
+ * 数据只从 data/Repositories.kt 的接口来；分组与搜索逻辑在 data/LibraryLogic.kt（纯函数）。
+ */
+
+internal val DeleteRed = Color(0xFFD93025)
+
+/**
+ * 0.3.2 下载列表配色（安卓设计复核）：图标底块不再用灰色 field。
+ * 浅色：下载中 / 已完成 = 浅蓝 #EAF2FF + 主题蓝图标；失败 = 浅红 #FDECEC + 红色图标。
+ * 深色：下载中 / 已完成 = #1E2C42；失败 = #3A1F24；图标同样是主题蓝 / 红。
+ */
+object DownloadListColors {
+    val LightTile = Color(0xFFEAF2FF)
+    val LightFailedTile = Color(0xFFFDECEC)
+    val DarkTile = Color(0xFF1E2C42)
+    val DarkFailedTile = Color(0xFF3A1F24)
+    val Red = DeleteRed
+
+    fun tile(dark: Boolean, failed: Boolean): Color = when {
+        dark && failed -> DarkFailedTile
+        dark -> DarkTile
+        failed -> LightFailedTile
+        else -> LightTile
+    }
+
+    /** [accent] = 当前主题蓝（LightPalette / DarkPalette.accent）。 */
+    fun icon(accent: Color, failed: Boolean): Color = if (failed) Red else accent
+}
+private val FavoriteGold = Color(0xFFE0A100)
+
+@Composable
+fun BookmarksPage(
+    items: List<Bookmark>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onUpdate: (Bookmark) -> Unit,
+    onDelete: (Long) -> Unit,
+    folders: List<BookmarkFolder> = emptyList(),
+    onCreateFolder: (String, Long?) -> BookmarkFolder? = { _, _ -> null },
+    onRenameFolder: (Long, String) -> Boolean = { _, _ -> false },
+    onMoveFolder: (Long, Long?) -> Boolean = { _, _ -> false },
+    onMoveBookmark: (Long, Long?) -> Boolean = { _, _ -> false },
+    onDeleteFolder: (Long) -> Unit = {},
+    initialFolderId: Long? = null,
+    initialQuery: String = "",
+    /** 仅截图用：假装撤销条正在显示（列表底部加撤销条让位）。 */
+    previewUndoSpace: Boolean = false,
+    /** 撤销条是否在显示（由 BrowserScreen 传入）；null 时用页面自己的 5 秒计时。 */
+    undoVisible: Boolean? = null,
+) {
+    val undoSpace = rememberUndoSpace({ key -> items.any { it.id == key } }, previewUndoSpace)
+    val deleteBookmark: (Long) -> Unit = { id -> undoSpace.deleted(id); onDelete(id) }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
+    var currentFolderId by rememberSaveable { mutableStateOf(initialFolderId) }
+    var actionTarget by remember { mutableStateOf<Bookmark?>(null) }
+    var editingTarget by remember { mutableStateOf<Bookmark?>(null) }
+    var movingBookmarkTarget by remember { mutableStateOf<Bookmark?>(null) }
+    var folderActionTarget by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var renamingFolderTarget by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var movingFolderTarget by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var deletingFolderTarget by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var showNewFolderSheet by remember { mutableStateOf(false) }
+
+    val currentFolder = folders.firstOrNull { it.id == currentFolderId }
+    val effectiveFolderId = currentFolder?.id
+    // 进程重建后原文件夹可能已被删除：直接回到根目录。
+    LaunchedEffect(currentFolderId, folders) {
+        if (currentFolderId != null && folders.none { it.id == currentFolderId }) {
+            currentFolderId = null
+        }
+    }
+    BackHandler(enabled = currentFolderId != null) { currentFolderId = currentFolder?.parentId }
+
+    LibraryPage(
+        title = currentFolder?.name ?: "书签",
+        onBack = {
+            if (currentFolder != null) currentFolderId = currentFolder.parentId else onBack()
+        },
+        searchQuery = query,
+        onSearchChange = { query = it },
+        trailing = {
+            Spacer(Modifier.size(8.dp))
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(LyField)
+                    .clickable { showNewFolderSheet = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                LyIcon(LyIcons.NewFolder, "新建文件夹", LyAccent, size = 21.dp)
+            }
+        },
+    ) {
+        if (currentFolder != null) {
+            BookmarkBreadcrumb(folders, currentFolder.id) { target -> currentFolderId = target }
+        }
+        LibraryCard(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 2.dp),
+            undoVisible = undoVisible ?: undoSpace.visible,
+        ) {
+            if (query.isBlank()) {
+                val childFolders = BookmarkTree.children(folders, effectiveFolderId)
+                val childBookmarks = BookmarkTree.bookmarksIn(items, effectiveFolderId)
+                if (childFolders.isEmpty() && childBookmarks.isEmpty()) {
+                    LibraryEmpty(if (currentFolder == null) "还没有书签" else "文件夹是空的")
+                } else {
+                    LibraryList {
+                        itemsIndexed(
+                            childFolders,
+                            key = { _, folder -> "bookmark-folder:${folder.id}" },
+                        ) { index, folder ->
+                            FolderRow(
+                                folder = folder,
+                                subtitle = "${BookmarkTree.itemCount(items, folders, folder.id)} 项",
+                                showDivider = index < childFolders.lastIndex || childBookmarks.isNotEmpty(),
+                                onClick = { currentFolderId = folder.id },
+                                onMore = { folderActionTarget = folder },
+                            )
+                        }
+                        itemsIndexed(childBookmarks, key = { _, bookmark -> bookmark.id }) { index, bookmark ->
+                            SwipeDeleteRow(onDelete = { deleteBookmark(bookmark.id) }) {
+                                BookmarkRow(
+                                    bookmark = bookmark,
+                                    showDivider = index < childBookmarks.lastIndex,
+                                    onClick = { onOpen(bookmark.url) },
+                                    onMore = { actionTarget = bookmark },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val matchedFolders = remember(query, folders) {
+                    BookmarkTree.flatten(folders).map { it.first }
+                        .filter { PinyinMatcher.matches(it.name, query) }
+                }
+                val hits = remember(items, folders, query) {
+                    BookmarkGrouping.search(items, folders, query)
+                }
+                if (matchedFolders.isEmpty() && hits.isEmpty()) {
+                    LibraryEmpty("没有匹配的书签")
+                } else {
+                    LibraryList {
+                        itemsIndexed(
+                            matchedFolders,
+                            key = { _, folder -> "search-folder:${folder.id}" },
+                        ) { index, folder ->
+                            FolderRow(
+                                folder = folder,
+                                subtitle = folderPathText(folders, folder.id),
+                                showDivider = index < matchedFolders.lastIndex || hits.isNotEmpty(),
+                                onClick = {
+                                    query = ""
+                                    currentFolderId = folder.id
+                                },
+                                onMore = { folderActionTarget = folder },
+                            )
+                        }
+                        itemsIndexed(hits, key = { _, hit -> hit.bookmark.id }) { index, hit ->
+                            val url = SuggestionEngine.displayUrl(hit.bookmark.url)
+                            SwipeDeleteRow(onDelete = { deleteBookmark(hit.bookmark.id) }) {
+                                BookmarkRow(
+                                    bookmark = hit.bookmark,
+                                    subtitle = if (hit.folderPath.isBlank()) url else "${hit.folderPath} · $url",
+                                    showDivider = index < hits.lastIndex,
+                                    onClick = { onOpen(hit.bookmark.url) },
+                                    onMore = { actionTarget = hit.bookmark },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val target = actionTarget
+    if (target != null) {
+        BookmarkActionSheet(
+            bookmark = target,
+            onDismiss = { actionTarget = null },
+            onEdit = {
+                actionTarget = null
+                editingTarget = target
+            },
+            onMoveTo = {
+                actionTarget = null
+                movingBookmarkTarget = target
+            },
+            onToggleFavorite = {
+                onUpdate(target.copy(isFavorite = !target.isFavorite))
+                actionTarget = null
+            },
+            onDelete = {
+                deleteBookmark(target.id)
+                actionTarget = null
+            },
+        )
+    }
+
+    val editing = editingTarget
+    if (editing != null) {
+        BookmarkEditorSheet(
+            bookmark = editing,
+            onDismiss = { editingTarget = null },
+            onSave = {
+                onUpdate(it)
+                editingTarget = null
+            },
+        )
+    }
+
+    val movingBookmark = movingBookmarkTarget
+    if (movingBookmark != null) {
+        MoveToFolderSheet(
+            folders = folders,
+            movingFolderId = null,
+            currentParentId = movingBookmark.folderId,
+            onDismiss = { movingBookmarkTarget = null },
+            onPick = { folderId ->
+                onMoveBookmark(movingBookmark.id, folderId)
+                movingBookmarkTarget = null
+            },
+        )
+    }
+
+    val folderTarget = folderActionTarget
+    if (folderTarget != null) {
+        BookmarkFolderActionSheet(
+            folder = folderTarget,
+            onDismiss = { folderActionTarget = null },
+            onRename = {
+                folderActionTarget = null
+                renamingFolderTarget = folderTarget
+            },
+            onMoveTo = {
+                folderActionTarget = null
+                movingFolderTarget = folderTarget
+            },
+            onDelete = {
+                folderActionTarget = null
+                if (BookmarkTree.itemCount(items, folders, folderTarget.id) == 0) {
+                    onDeleteFolder(folderTarget.id)
+                } else {
+                    deletingFolderTarget = folderTarget
+                }
+            },
+        )
+    }
+
+    val renaming = renamingFolderTarget
+    if (renaming != null) {
+        FolderNameSheet(
+            title = "重命名文件夹",
+            initial = renaming.name,
+            validate = { name ->
+                BookmarkTree.validateFolderName(folders, renaming.parentId, name, excludeId = renaming.id)
+            },
+            onDismiss = { renamingFolderTarget = null },
+            onConfirm = { name ->
+                onRenameFolder(renaming.id, name)
+                renamingFolderTarget = null
+            },
+        )
+    }
+
+    if (showNewFolderSheet) {
+        FolderNameSheet(
+            title = "新建文件夹",
+            initial = "",
+            validate = { name -> BookmarkTree.validateFolderName(folders, effectiveFolderId, name) },
+            onDismiss = { showNewFolderSheet = false },
+            onConfirm = { name ->
+                if (onCreateFolder(name, effectiveFolderId) != null) showNewFolderSheet = false
+            },
+        )
+    }
+
+    val movingFolder = movingFolderTarget
+    if (movingFolder != null) {
+        MoveToFolderSheet(
+            folders = folders,
+            movingFolderId = movingFolder.id,
+            currentParentId = movingFolder.parentId,
+            onDismiss = { movingFolderTarget = null },
+            onPick = { parentId ->
+                onMoveFolder(movingFolder.id, parentId)
+                movingFolderTarget = null
+            },
+        )
+    }
+
+    val deleting = deletingFolderTarget
+    if (deleting != null) {
+        DeleteFolderSheet(
+            folder = deleting,
+            bookmarkCount = items.count { it.folderId == deleting.id },
+            folderCount = folders.count { it.parentId == deleting.id },
+            parentName = folders.firstOrNull { it.id == deleting.parentId }?.name ?: "书签",
+            onDismiss = { deletingFolderTarget = null },
+            onConfirm = {
+                onDeleteFolder(deleting.id)
+                deletingFolderTarget = null
+            },
+        )
+    }
+}
+
+/** 「书签 › 工作 › 项目」：前段可点回跳，最后一段是当前文件夹。 */
+@Composable
+private fun BookmarkBreadcrumb(
+    folders: List<BookmarkFolder>,
+    currentFolderId: Long,
+    onNavigate: (Long?) -> Unit,
+) {
+    val path = remember(folders, currentFolderId) { BookmarkTree.path(folders, currentFolderId) }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "书签",
+            color = LyAccent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onNavigate(null) }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+        )
+        path.forEachIndexed { index, folder ->
+            Text("›", color = LyTextTertiary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp))
+            val isCurrent = index == path.lastIndex
+            Text(
+                folder.name,
+                color = if (isCurrent) LyText else LyAccent,
+                fontSize = 13.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                modifier = if (isCurrent) {
+                    Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                } else {
+                    Modifier.clip(RoundedCornerShape(6.dp)).clickable { onNavigate(folder.id) }
+                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                },
+            )
+        }
+    }
+}
+
+private fun folderPathText(folders: List<BookmarkFolder>, folderId: Long): String =
+    (listOf("书签") + BookmarkTree.path(folders, folderId).map { it.name }).joinToString(" › ")
+
+@Composable
+fun HistoryPage(
+    items: List<HistoryEntry>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onClear: () -> Unit,
+    now: Long = System.currentTimeMillis(),
+    initialQuery: String = "",
+    undoVisible: Boolean? = null,
+) {
+    val undoSpace = rememberUndoSpace({ key -> items.any { it.url == key } })
+    val deleteEntry: (String) -> Unit = { url -> undoSpace.deleted(url); onDelete(url) }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val filtered = remember(items, query) { HistoryGrouping.filter(items, query) }
+    val groups = remember(filtered, now) { HistoryGrouping.group(filtered, now) }
+
+    LibraryPage(
+        title = "历史",
+        onBack = onBack,
+        searchQuery = query,
+        onSearchChange = { query = it },
+        trailing = {
+            if (items.isNotEmpty()) {
+                TextButton(onClick = { confirmClear = true }) {
+                    Text("清除", color = LyAccent, fontSize = 15.sp)
+                }
+            }
+        },
+    ) {
+        LibraryCard(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 2.dp),
+            undoVisible = undoVisible ?: undoSpace.visible,
+        ) {
+            if (groups.isEmpty()) {
+                LibraryEmpty(if (items.isEmpty()) "还没有历史记录" else "没有匹配的历史记录")
+            } else {
+                LibraryList {
+                    groups.forEach { group ->
+                        item(key = "history-day:${group.date}") { HistoryDayHeader(group.label) }
+                        itemsIndexed(group.entries, key = { _, entry -> entry.url }) { index, entry ->
+                            SwipeDeleteRow(onDelete = { deleteEntry(entry.url) }) {
+                                HistoryRow(
+                                    entry = entry,
+                                    showDivider = index < group.entries.lastIndex,
+                                    onClick = { onOpen(entry.url) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClear) {
+        ClearHistorySheet(
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                onClear()
+                confirmClear = false
+            },
+        )
+    }
+}
+
+@Composable
+fun RecentPage(
+    items: List<HistoryEntry>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    initialQuery: String = "",
+    undoVisible: Boolean? = null,
+) = RankedHistoryPage("最近", "最近没有浏览过的页面", items, onBack, onOpen, onDelete, initialQuery = initialQuery, undoVisible = undoVisible)
+
+@Composable
+fun FrequentPage(
+    items: List<HistoryEntry>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    initialQuery: String = "",
+    undoVisible: Boolean? = null,
+) = RankedHistoryPage(
+    "常用", "常用站点会在多次访问后出现", items, onBack, onOpen, onDelete,
+    showVisitCount = true, initialQuery = initialQuery, undoVisible = undoVisible,
+)
+
+@Composable
+private fun RankedHistoryPage(
+    title: String,
+    empty: String,
+    items: List<HistoryEntry>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    showVisitCount: Boolean = false,
+    initialQuery: String = "",
+    undoVisible: Boolean? = null,
+) {
+    val undoSpace = rememberUndoSpace({ key -> items.any { it.url == key } })
+    val deleteEntry: (String) -> Unit = { url -> undoSpace.deleted(url); onDelete(url) }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
+    val filtered = remember(items, query) { HistoryGrouping.filter(items, query) }
+    LibraryPage(
+        title = title,
+        onBack = onBack,
+        searchQuery = query,
+        onSearchChange = { query = it },
+    ) {
+        LibraryCard(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 8.dp),
+            undoVisible = undoVisible ?: undoSpace.visible,
+        ) {
+            if (filtered.isEmpty()) {
+                LibraryEmpty(if (items.isEmpty()) empty else "没有匹配的记录")
+            } else {
+                LibraryList {
+                    itemsIndexed(filtered, key = { _, entry -> entry.url }) { index, entry ->
+                        SwipeDeleteRow(onDelete = { deleteEntry(entry.url) }) {
+                            HistoryRow(
+                                entry = entry,
+                                showVisitCount = showVisitCount,
+                                showDivider = index < filtered.lastIndex,
+                                onClick = { onOpen(entry.url) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReadingListPage(
+    items: List<ReadingListItem>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onMarkRead: (String, Boolean) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val unread = remember(items) { items.filter { !it.isRead } }
+    val read = remember(items) { items.filter { it.isRead } }
+    LibraryPage(title = "阅读列表", onBack = onBack) {
+        LibraryCard(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 8.dp),
+        ) {
+            if (items.isEmpty()) {
+                LibraryEmpty("阅读列表是空的")
+            } else {
+                LibraryList {
+                    if (unread.isNotEmpty()) {
+                        item(key = "reading-unread") { ListSectionHeader("未读", unread.size) }
+                        itemsIndexed(unread, key = { _, item -> "unread:${item.url}" }) { index, item ->
+                            SwipeDeleteRow(onDelete = { onDelete(item.url) }) {
+                                ReadingRow(
+                                    item = item,
+                                    showDivider = index < unread.lastIndex,
+                                    onClick = {
+                                        if (!item.isRead) onMarkRead(item.url, true)
+                                        onOpen(item.url)
+                                    },
+                                    onToggleRead = { onMarkRead(item.url, !item.isRead) },
+                                )
+                            }
+                        }
+                    }
+                    if (read.isNotEmpty()) {
+                        item(key = "reading-read") { ListSectionHeader("已读", read.size) }
+                        itemsIndexed(read, key = { _, item -> "read:${item.url}" }) { index, item ->
+                            SwipeDeleteRow(onDelete = { onDelete(item.url) }) {
+                                ReadingRow(
+                                    item = item,
+                                    showDivider = index < read.lastIndex,
+                                    onClick = { onOpen(item.url) },
+                                    onToggleRead = { onMarkRead(item.url, !item.isRead) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DownloadsPage(
+    items: List<DownloadItem>,
+    onBack: () -> Unit,
+    onOpenFile: (DownloadItem) -> Unit = {},
+    onDelete: (String) -> Unit = {},
+    onRefresh: () -> Unit = {},
+    autoRefresh: Boolean = true,
+    /** 0.3.2：失败 / 已取消的下载重试。 */
+    onRetry: (DownloadItem) -> Unit = {},
+    /** 0.3.2：取消进行中的下载。 */
+    onCancel: (DownloadItem) -> Unit = {},
+    nowMs: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+) {
+    val active = items.any {
+        it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.PAUSED
+    }
+    LaunchedEffect(Unit) { onRefresh() }
+    LaunchedEffect(active, autoRefresh) {
+        if (!autoRefresh || !active) return@LaunchedEffect
+        while (true) {
+            delay(1_000)
+            onRefresh()
+        }
+    }
+    val totalSpeed = DownloadSpeedTracker.totalBytesPerSec(items)
+    LibraryPage(
+        title = "下载",
+        onBack = onBack,
+        action = totalSpeed?.let {
+            {
+                Text(
+                    DownloadSpeeds.formatRate(it),
+                    color = com.seleneling.browser.ui.theme.LyAccent,
+                    fontSize = 13.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    modifier = Modifier.padding(end = 16.dp),
+                )
+            }
+        },
+    ) {
+        LibraryCard(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 8.dp),
+        ) {
+            if (items.isEmpty()) {
+                LibraryEmpty("还没有下载")
+            } else {
+                val groups = DownloadDates.group(items, nowMs, timeZone)
+                LibraryList {
+                    groups.forEach { group ->
+                        item(key = "sec-${group.key}") {
+                            Text(
+                                group.title,
+                                color = LyTextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
+                                    .testTag("download-section-${group.key}"),
+                            )
+                        }
+                        itemsIndexed(group.items, key = { _, item -> item.id }) { index, item ->
+                            SwipeDeleteRow(onDelete = { onDelete(item.id) }) {
+                                DownloadRow(
+                                    item = item,
+                                    speed = DownloadSpeedTracker.view(item, items),
+                                    showDivider = index < group.items.lastIndex,
+                                    subtitle = DownloadDates.subtitle(item, nowMs, timeZone),
+                                    onOpen = { onOpenFile(item) },
+                                    onRetry = { onRetry(item) },
+                                    onCancel = { onCancel(item) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryPage(
+    title: String,
+    onBack: () -> Unit,
+    searchQuery: String? = null,
+    onSearchChange: (String) -> Unit = {},
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    FullPage(title, onBack, action = action) {
+        if (searchQuery != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SearchField(searchQuery, onSearchChange, Modifier.weight(1f))
+                trailing?.invoke(this)
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun SearchField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    GlassSurface(modifier.height(44.dp), RoundedCornerShape(14.dp), GlassStyle.Bar, shadow = false) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LyIcon(LyIcons.Search, null, LyTextTertiary, size = 20.dp)
+            Spacer(Modifier.size(8.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text("搜索", color = LyTextTertiary, fontSize = 16.sp)
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    textStyle = TextStyle(color = LyText, fontSize = 16.sp),
+                    cursorBrush = SolidColor(LyAccent),
+                )
+            }
+            if (value.isNotEmpty()) {
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape).clickable { onValueChange("") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LyIcon(LyIcons.Clear, "清除搜索", LyTextTertiary, size = 17.dp)
+                }
+            }
+        }
+    }
+}
+
+/*
+ * 资料页卡片（0.2.7）：
+ *  - 内容比可用高度短（含空状态、搜索结果）：iOS 分组列表式，卡片在最后一行 + 16dp 处结束，四角同为 22dp，下面露出页面底色；
+ *  - 内容够长、需要滚动：卡片铺到屏幕底边（导航栏/手势条后面），只圆上两角，列表末尾放与行同色的让位项。
+ * 两种形态之间卡片高度和下圆角做 220ms 动画，删行到变短时卡片平滑收起，不跳。
+ * 撤销条显示期间（[LibraryCard] 的 undoVisible），让位加高到撤销条上沿以上，最后一行可滚到撤销条上方。
+ */
+internal const val LIBRARY_CARD_TAG = "library-card"
+private val CardRadius = 22.dp
+private val ShortTail = 16.dp
+/** 与 UndoBar 一致：高 54dp，底边距 max(floatingBottomInset, 16dp) + 8dp；再留 8dp 间隙。 */
+private val UndoBarHeight = 54.dp
+
+@Stable
+private class LibraryCardState {
+    /** 列表模式（[LibraryList]）还是静态内容（[LibraryEmpty]）。 */
+    var isList by mutableStateOf(false)
+    /** 静态内容的自然高度。 */
+    var staticHeight by mutableStateOf(0.dp)
+    /** 列表内容是否短到不需要滚动（以及此时卡片应有的高度）。 */
+    var shortHeight by mutableStateOf<Dp?>(null)
+    var undoVisible by mutableStateOf(false)
+    var fullHeight by mutableStateOf(0.dp)
+}
+
+private val LocalLibraryCard = staticCompositionLocalOf<LibraryCardState?> { null }
+
+@Composable
+private fun LibraryCard(modifier: Modifier, undoVisible: Boolean = false, content: @Composable () -> Unit) {
+    val state = remember { LibraryCardState() }
+    SideEffect { state.undoVisible = undoVisible }
+    BoxWithConstraints(modifier) {
+        val full = maxHeight
+        SideEffect { state.fullHeight = full }
+        val long = state.isList && state.shortHeight == null
+        val target = when {
+            long -> maxHeight
+            state.isList -> state.shortHeight ?: maxHeight
+            else -> state.staticHeight
+        }.coerceAtMost(maxHeight)
+        // 首次出现直接定高，之后的高度变化才做动画。
+        var settled by remember { mutableStateOf(false) }
+        val height by animateDpAsState(target, if (settled) tween(220) else snap(), label = "libraryCardHeight")
+        val bottomRadius by animateDpAsState(if (long) 0.dp else CardRadius, if (settled) tween(220) else snap(), label = "libraryCardRadius")
+        LaunchedEffect(target) { if (target > 0.dp) { delay(32); settled = true } }
+        val shape = RoundedCornerShape(CardRadius, CardRadius, bottomRadius, bottomRadius)
+        GlassSurface(Modifier.fillMaxWidth().height(height).testTag(LIBRARY_CARD_TAG), shape, GlassStyle.Card) {
+            CompositionLocalProvider(LocalLibraryCard provides state) {
+                Box(Modifier.fillMaxSize()) { content() }
+            }
+        }
+    }
+}
+
+/** 卡片里的空状态 / 无结果提示：按自然高度定卡片高度（四角圆角）。 */
+@Composable
+private fun LibraryEmpty(text: String) {
+    val state = LocalLibraryCard.current
+    val density = LocalDensity.current
+    SideEffect { state?.isList = false }
+    // 不受卡片当前高度约束地量自身高度（卡片初始为 0 高时也能量出来）。
+    Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { state?.staticHeight = with(density) { it.height.toDp() } }) {
+        EmptyHint(text)
+    }
+}
+
+/**
+ * 资料页列表：顶部 6dp；末尾一项是与行同色（LySurface）的让位：
+ *  - 短列表：16dp（卡片就在这里结束）；
+ *  - 长列表：浮动控件安全区 floatingBottomInset()（导航栏 / 手势条 / 刘海，至少 12dp）+ 16dp；
+ *  - 撤销条显示时：撤销条上沿 + 8dp。
+ * 用末尾项而不是 contentPadding：行是不透明 LySurface（左滑删除需要），玻璃模式下 contentPadding 会露出一截灰色玻璃底。
+ */
+@Composable
+internal fun LibraryList(content: LazyListScope.() -> Unit) {
+    val card = LocalLibraryCard.current
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    SideEffect { card?.isList = true }
+
+    val inset = floatingBottomInset()
+    val undoReserve = maxOf(inset, 16.dp) + 8.dp + UndoBarHeight + 8.dp
+    val undoVisible = card?.undoVisible == true
+    val longTail = if (undoVisible) undoReserve else inset + ShortTail
+    val isShort = card?.shortHeight != null
+    val tail by animateDpAsState(if (isShort) ShortTail else longTail, tween(220), label = "libraryListTail")
+
+    // 内容是否短：所有项都已排布、没有滚动，且「最后一行 + 16dp」仍在底部让位（导航栏或撤销条）之上。
+    if (card != null) {
+        LaunchedEffect(listState, card, density) {
+            snapshotFlow {
+                val info = listState.layoutInfo
+                val items = info.visibleItemsInfo
+                val all = info.totalItemsCount >= 2 && items.size == info.totalItemsCount &&
+                    listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (!all) {
+                    null
+                } else {
+                    val lastRow = items[items.size - 2] // 最后一项是让位
+                    val rowsEndPx = lastRow.offset + lastRow.size - info.viewportStartOffset
+                    val shortH = with(density) { rowsEndPx.toDp() } + ShortTail
+                    val reserve = if (card.undoVisible) undoReserve else inset
+                    if (shortH + reserve <= card.fullHeight) shortH else null
+                }
+            }.collect { card.shortHeight = it }
+        }
+    }
+
+    // 撤销条出现时，若列表已在最底，把多出的让位滚出来，最后一行停在撤销条上方。
+    LaunchedEffect(undoVisible) {
+        if (undoVisible && !isShort && !listState.canScrollForward) {
+            delay(240)
+            listState.animateScrollBy(with(density) { (undoReserve - inset - ShortTail).toPx() }.coerceAtLeast(0f))
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 6.dp)) {
+        content()
+        item(key = "library-bottom-inset") {
+            Spacer(Modifier.fillMaxWidth().height(tail).background(LySurface))
+        }
+    }
+}
+
+/**
+ * 撤销条可见性的本地镜像：撤销条由 BrowserScreen 在调用 onDelete 后显示 [UNDO_DURATION_MS]，
+ * 撤销后被删项会回到列表。这里在 onDelete 时开始计时，计时结束或被删项重新出现时结束。
+ * [previewVisible] 只给截图测试用。
+ */
+@Stable
+private class UndoSpaceTracker {
+    var pulse by mutableIntStateOf(0)
+    var lastKey: Any? = null
+    /** 被删项已从列表消失过（之后再出现 = 用户点了撤销）。 */
+    var seenGone = false
+    var visible by mutableStateOf(false)
+    fun deleted(key: Any) { lastKey = key; seenGone = false; pulse++ }
+}
+
+@Composable
+private fun rememberUndoSpace(present: (Any) -> Boolean, previewVisible: Boolean = false): UndoSpaceTracker {
+    val tracker = remember { UndoSpaceTracker().also { it.visible = previewVisible } }
+    LaunchedEffect(tracker.pulse) {
+        if (tracker.pulse == 0) return@LaunchedEffect
+        tracker.visible = true
+        delay(UNDO_DURATION_MS.toLong())
+        tracker.visible = false
+    }
+    val key = tracker.lastKey
+    SideEffect {
+        if (key != null) {
+            if (!present(key)) tracker.seenGone = true
+            else if (tracker.seenGone && tracker.visible) tracker.visible = false
+        }
+    }
+    return tracker
+}
+
+@Composable
+private fun HistoryDayHeader(label: String) {
+    Text(
+        label,
+        color = LyTextSecondary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun FolderRow(
+    folder: BookmarkFolder,
+    subtitle: String,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+) {
+    LibraryRow(
+        title = folder.name,
+        subtitle = subtitle,
+        showDivider = showDivider,
+        onClick = onClick,
+        leading = {
+            Box(
+                Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(LyField),
+                contentAlignment = Alignment.Center,
+            ) {
+                LyIcon(LyIcons.Folder, null, LyAccent, size = 21.dp)
+            }
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LyIcon(LyIcons.More, "文件夹操作", LyTextTertiary, size = 22.dp)
+                }
+                LyIcon(LyIcons.Chevron, null, LyTextTertiary, size = 18.dp)
+            }
+        },
+    )
+}
+
+@Composable
+private fun BookmarkRow(
+    bookmark: Bookmark,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+    subtitle: String = SuggestionEngine.displayUrl(bookmark.url),
+) {
+    LibraryRow(
+        title = bookmark.title.ifBlank { SuggestionEngine.displayUrl(bookmark.url) },
+        subtitle = subtitle,
+        showDivider = showDivider,
+        onClick = onClick,
+        leading = {
+            Box(
+                Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
+                    .background(Color(FavoriteTiles.colorFor(bookmark))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    FavoriteTiles.labelFor(bookmark),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (bookmark.isFavorite) {
+                    LyIcon(LyIcons.StarFilled, "已收藏", FavoriteGold, size = 18.dp)
+                    Spacer(Modifier.size(4.dp))
+                }
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LyIcon(LyIcons.More, "更多操作", LyTextTertiary, size = 22.dp)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun HistoryRow(
+    entry: HistoryEntry,
+    showDivider: Boolean,
+    showVisitCount: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val subtitle = buildString {
+        if (showVisitCount) append("访问 ${entry.visitCount} 次 · ")
+        append(SuggestionEngine.displayUrl(entry.url))
+    }
+    LibraryRow(
+        title = entry.title.ifBlank { SuggestionEngine.displayUrl(entry.url) },
+        subtitle = subtitle,
+        showDivider = showDivider,
+        onClick = onClick,
+        trailing = {
+            Text(hhmm(entry.lastVisitedAt), color = LyTextTertiary, fontSize = 12.sp)
+        },
+    )
+}
+
+@Composable
+private fun LibraryRow(
+    title: String,
+    subtitle: String?,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    // 行本身必须有不透明底色，否则左滑删除的红色背景会在未滑动时从透明行下方透出。
+    Column(Modifier.background(LySurface)) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick)
+                .padding(start = 16.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.size(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, color = LyText, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        subtitle,
+                        color = LyTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (trailing != null) {
+                Spacer(Modifier.size(8.dp))
+                trailing()
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                Modifier.padding(start = if (leading != null) 66.dp else 18.dp, end = 16.dp),
+                color = LyDivider,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeDeleteRow(onDelete: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val state = rememberSwipeToDismissBoxState(positionalThreshold = { total -> total * 0.35f })
+    // 撤销删除后同一 key 的行会回来，LazyColumn 会恢复它「已滑走」的保存状态；进入组合时复位，避免空白红条
+    LaunchedEffect(Unit) { if (state.currentValue != SwipeToDismissBoxValue.Settled) state.snapTo(SwipeToDismissBoxValue.Settled) }
+    SwipeToDismissBox(
+        state = state,
+        backgroundContent = {
+            Row(
+                Modifier.fillMaxSize().background(DeleteRed).padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LyIcon(LyIcons.Delete, null, Color.White, size = 20.dp)
+                Spacer(Modifier.size(6.dp))
+                Text("删除", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        },
+        enableDismissFromStartToEnd = false,
+        onDismiss = { value -> if (value == SwipeToDismissBoxValue.EndToStart) onDelete() },
+        content = content,
+    )
+}
+
+@Composable
+private fun BookmarkActionSheet(
+    bookmark: Bookmark,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit,
+    onMoveTo: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    LyBottomSheet(title = bookmark.title.ifBlank { SuggestionEngine.displayUrl(bookmark.url) }, onDismiss = onDismiss) {
+        Text(
+            SuggestionEngine.displayUrl(bookmark.url),
+            color = LyTextSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
+        )
+        SheetActionRow(LyIcons.Edit, "编辑标题与网址", onClick = onEdit)
+        HorizontalDivider(Modifier.padding(horizontal = 6.dp), color = LyDivider)
+        SheetActionRow(LyIcons.MoveTo, "移动到…", onClick = onMoveTo)
+        HorizontalDivider(Modifier.padding(horizontal = 6.dp), color = LyDivider)
+        SheetActionRow(
+            LyIcons.Star,
+            if (bookmark.isFavorite) "取消收藏" else "设为收藏",
+            tint = if (bookmark.isFavorite) FavoriteGold else LyTextSecondary,
+            onClick = onToggleFavorite,
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 6.dp), color = LyDivider)
+        SheetActionRow(LyIcons.Delete, "删除书签", tint = DeleteRed, textColor = DeleteRed, onClick = onDelete)
+    }
+}
+
+@Composable
+private fun BookmarkEditorSheet(
+    bookmark: Bookmark,
+    onDismiss: () -> Unit,
+    onSave: (Bookmark) -> Unit,
+) {
+    var title by remember(bookmark.id) { mutableStateOf(bookmark.title) }
+    var url by remember(bookmark.id) { mutableStateOf(bookmark.url) }
+
+    LyBottomSheet(title = "编辑书签", onDismiss = onDismiss) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("标题") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("网址") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            shape = RoundedCornerShape(14.dp),
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDismiss) { Text("取消", color = LyTextSecondary) }
+            Spacer(Modifier.size(8.dp))
+            Button(
+                onClick = {
+                    val cleanUrl = url.trim()
+                    onSave(
+                        bookmark.copy(
+                            title = title.trim().ifBlank { cleanUrl },
+                            url = cleanUrl,
+                            folder = null,
+                        ),
+                    )
+                },
+                enabled = url.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = LyAccent),
+            ) { Text("保存") }
+        }
+    }
+}
+
+@Composable
+internal fun SheetActionRow(
+    icon: Int,
+    label: String,
+    tint: Color = LyTextSecondary,
+    textColor: Color = LyText,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(54.dp).clickable(onClick = onClick).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LyIcon(icon, null, tint, size = 22.dp)
+        Spacer(Modifier.size(12.dp))
+        Text(label, color = textColor, fontSize = 17.sp)
+    }
+}
+
+@Composable
+private fun ListSectionHeader(label: String, count: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = LyTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text("$count", color = LyTextTertiary, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ReadingRow(
+    item: ReadingListItem,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onToggleRead: () -> Unit,
+) {
+    LibraryRow(
+        title = item.title.ifBlank { SuggestionEngine.displayUrl(item.url) },
+        subtitle = SuggestionEngine.displayUrl(item.url),
+        showDivider = showDivider,
+        onClick = onClick,
+        leading = {
+            Box(
+                Modifier.size(10.dp).clip(CircleShape)
+                    .background(if (item.isRead) LyDivider else LyAccent),
+            )
+        },
+        trailing = {
+            Box(
+                Modifier.clip(RoundedCornerShape(10.dp))
+                    .background(if (item.isRead) LyField else LyAccent.copy(alpha = 0.10f))
+                    .clickable(onClick = onToggleRead)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    if (item.isRead) "已读" else "未读",
+                    color = if (item.isRead) LyTextSecondary else LyAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        },
+    )
+}
+
+/**
+ * 0.3.3 紧凑下载行（零真机反馈 + 安卓设计稿 35）：
+ * 普通 52dp、带进度条 56dp（原来约 70–82dp）；上下 8dp；图标块 32dp / 圆角 8dp / 图标 18dp；
+ * 第一行文件名 14sp 中粗单行（中间省略、保留扩展名），第二行 11.5sp 大小 / 状态 / 进度；
+ * 进度条 2dp 放在文字列底部；右侧 13sp 文字按钮（无底色，点击区 44dp）；分隔线左缩进 58dp。
+ * 失败行点一下展开完整原因，再点收起。颜色沿用 0.3.2（浅蓝 / 浅红图标块、蓝色「取消」）。
+ */
+object DownloadRowSpec {
+    val Height = 52.dp
+    val HeightWithProgress = 56.dp
+    val Tile = 32.dp
+    val TileRadius = 8.dp
+    val Icon = 18.dp
+    val TextStart = 58.dp
+    val ProgressHeight = 2.dp
+    const val TAG_PREFIX = "download-row-"
+}
+
+@Composable
+private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> Unit, onRetry: () -> Unit = {}, onCancel: () -> Unit = {}, speed: com.seleneling.browser.download.DownloadSpeedView? = null, subtitle: String? = null) {
+    val progress = DownloadPresentation.progress(item)
+    val canOpen = DownloadPresentation.canOpen(item)
+    val failed = item.status == DownloadStatus.FAILED
+    val active = item.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.PAUSED)
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    val fullReason = item.failureReason?.takeIf { failed && it.isNotBlank() }
+    val accent = LyAccent
+    val lineColor = if (failed) DeleteRed else LyTextSecondary
+    Column(Modifier.background(LySurface).testTag(DownloadRowSpec.TAG_PREFIX + item.id)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .heightIn(min = if (active) DownloadRowSpec.HeightWithProgress else DownloadRowSpec.Height)
+                .clickable(enabled = canOpen || fullReason != null) { if (canOpen) onOpen() else expanded = !expanded }
+                .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(DownloadRowSpec.Tile).clip(RoundedCornerShape(DownloadRowSpec.TileRadius))
+                    .background(DownloadListColors.tile(com.seleneling.browser.ui.theme.LocalLyPalette.current.isDark, failed)),
+                contentAlignment = Alignment.Center,
+            ) {
+                LyIcon(
+                    when (item.status) {
+                        DownloadStatus.FAILED -> LyIcons.Error
+                        DownloadStatus.COMPLETED -> LyIcons.File
+                        else -> LyIcons.Download
+                    },
+                    null, DownloadListColors.icon(accent, failed), size = DownloadRowSpec.Icon,
+                )
+            }
+            Spacer(Modifier.size(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                com.seleneling.browser.ui.downloads.MiddleEllipsisTitle(
+                    "", item.fileName,
+                    TextStyle(color = LyText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp),
+                    Modifier.fillMaxWidth(),
+                )
+                val parts = DownloadPresentation.compactParts(item, speed)
+                val dated = subtitle
+                val lineText = if (expanded && fullReason != null) "失败 · $fullReason" else dated ?: parts.text
+                val rate = parts.rateRange.takeIf { expanded.not() || fullReason == null }
+                Text(
+                    if (rate == null) androidx.compose.ui.text.AnnotatedString(lineText)
+                    else buildAnnotatedString {
+                        append(lineText)
+                        addStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium), rate.first, rate.last + 1)
+                    },
+                    color = lineColor,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    maxLines = if (expanded) 6 else 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                if (active) {
+                    Spacer(Modifier.height(3.dp))
+                    val bar = Modifier.fillMaxWidth().height(DownloadRowSpec.ProgressHeight).clip(RoundedCornerShape(1.dp))
+                    if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = bar, color = accent, trackColor = LyDivider, gapSize = 0.dp, drawStopIndicator = {})
+                    else LinearProgressIndicator(modifier = bar, color = accent, trackColor = LyDivider, gapSize = 0.dp)
+                }
+            }
+            val action: Pair<String, () -> Unit>? = when {
+                canOpen -> "打开" to onOpen
+                DownloadPresentation.canRetry(item) -> "重试" to onRetry
+                active -> "取消" to onCancel
+                else -> null
+            }
+            if (action != null) {
+                Box(
+                    Modifier.padding(start = 4.dp).height(44.dp).clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = action.second).padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(action.first, color = if (failed) DeleteRed else accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(Modifier.padding(start = DownloadRowSpec.TextStart, end = 16.dp), color = LyDivider)
+        }
+    }
+}
+
+@Composable
+private fun ClearHistorySheet(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    LyBottomSheet(title = "清除历史记录", onDismiss = onDismiss) {
+        Text(
+            "将删除全部历史记录，且无法撤销。",
+            color = LyTextSecondary,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDismiss) { Text("取消", color = LyTextSecondary) }
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = DeleteRed)) {
+                Text("清除全部")
+            }
+        }
+    }
+}
+
+private fun hhmm(ms: Long): String = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(ms))

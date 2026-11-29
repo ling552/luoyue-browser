@@ -1,0 +1,191 @@
+package com.seleneling.browser
+
+import com.seleneling.browser.tab.NavCover
+import com.seleneling.browser.tab.NavCover.NavIntent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 0.3.7：新导航盖住旧页残留画面。 */
+class NavCoverTest {
+    private fun covered(now: Long = 0L) = NavCover().beginLoad(now).onPageStarted(now + 1)
+
+    @Test fun tabRestoreAndAppLoadCoverImmediately() {
+        // 标签恢复与搜索 / 打开收藏走同一条 beginLoad（ensureWebView 的 pendingUrl、navigate）
+        var c = NavCover().beginLoad(1_000)
+        assertTrue("恢复标签必须立刻盖上", c.covering)
+        // 旧页还在加载时的 finish / commit / 错误不能揭开（新导航尚未提交）
+        c = c.onPageFinished(); assertTrue(c.covering)
+        c = c.onCommitVisible(); assertTrue(c.covering)
+        c = c.onMainFrameError(); assertTrue(c.covering)
+        c = c.onPageStarted(1_500); assertTrue(c.covering); assertFalse(c.awaitingStart)
+        c = c.onCommitVisible(); assertFalse(c.covering)
+    }
+
+    @Test fun pageInitiatedNavigationCoversAtPageStarted() {
+        var c = NavCover().onPageStarted(10)
+        assertTrue(c.covering)
+        c = c.onCommitVisible()
+        assertFalse(c.covering)
+    }
+
+    @Test fun backForwardCacheHitNeverCovers() {
+        var c = NavCover().expect(NavIntent.HISTORY, 100).onPageStarted(200)
+        assertFalse("缓存命中先不盖", c.covering)
+        assertTrue(c.waitingHistoryCommit)
+        c = c.tick(200 + NavCover.HISTORY_MISS_MS - 1)
+        assertFalse("150ms 内提交则始终不盖", c.covering)
+        c = c.onCommitVisible()
+        assertFalse(c.covering)
+        assertFalse(c.waitingHistoryCommit)
+        // 已提交后再 tick 也不会盖
+        c = c.tick(200 + NavCover.HISTORY_MISS_MS + 50)
+        assertFalse(c.covering)
+    }
+
+    @Test fun backForwardCacheMissCoversAfter150ms() {
+        var c = NavCover().expect(NavIntent.HISTORY, 100).onPageStarted(200)
+        assertFalse(c.covering)
+        c = c.tick(200 + NavCover.HISTORY_MISS_MS - 1)
+        assertFalse(c.covering)
+        c = c.tick(200 + NavCover.HISTORY_MISS_MS)
+        assertTrue("超时视为缓存未命中，盖上", c.covering)
+        assertFalse(c.waitingHistoryCommit)
+        c = c.onCommitVisible()
+        assertFalse(c.covering)
+    }
+
+    @Test fun reloadNeverCovers() {
+        var c = NavCover().expect(NavIntent.RELOAD, 300).onPageStarted(400)
+        assertFalse(c.covering)
+        assertFalse(c.waitingHistoryCommit)
+        c = c.tick(400 + NavCover.HISTORY_MISS_MS + 10)
+        assertFalse("刷新即使超过 150ms 也不盖", c.covering)
+        c = c.onCommitVisible()
+        assertFalse(c.covering)
+        // 意图只作用一次：下一次网页内跳转照常盖
+        c = c.onPageStarted(800)
+        assertTrue(c.covering)
+    }
+
+    @Test fun staleIntentExpiresAndCovers() {
+        val c = NavCover().expect(NavIntent.HISTORY, 0).onPageStarted(NavCover.INTENT_TTL_MS + 1)
+        assertTrue(c.covering)
+        assertFalse(c.waitingHistoryCommit)
+    }
+
+    @Test fun historyIntentDoesNotCancelPendingAppLoad() {
+        val c = NavCover().beginLoad(0).expect(NavIntent.HISTORY, 1).onPageStarted(2)
+        assertTrue(c.covering)
+        assertFalse(c.waitingHistoryCommit)
+    }
+
+    @Test fun commitVisibleRemovesCover() {
+        assertFalse(covered().onCommitVisible().covering)
+    }
+
+    @Test fun mainFrameErrorRemovesCover() {
+        assertFalse(covered().onMainFrameError().covering)
+        // 前进/后退等待首帧时出错，也揭开且不再因超时去盖
+        var c = NavCover().expect(NavIntent.HISTORY, 0).onPageStarted(10).onMainFrameError()
+        assertFalse(c.covering)
+        assertFalse(c.waitingHistoryCommit)
+        assertFalse(c.tick(10 + NavCover.HISTORY_MISS_MS).covering)
+    }
+
+    @Test fun userStopRemovesCoverEvenBeforeStart() {
+        assertFalse(NavCover().beginLoad(0).onStop().covering)
+        assertFalse(NavCover().beginLoad(0).onStop().awaitingStart)
+        assertFalse(covered().onStop().covering)
+    }
+
+    @Test fun pageFinishedRemovesCoverAfterStart() {
+        assertFalse(covered().onPageFinished().covering)
+        assertTrue(NavCover().beginLoad(0).onPageFinished().covering)
+    }
+
+    @Test fun renderProcessGoneRemovesCover() {
+        assertFalse(covered().onRenderProcessGone().covering)
+        assertFalse(NavCover().beginLoad(0).onRenderProcessGone().awaitingStart)
+    }
+
+    @Test fun leaveTabRemovesCoverSoItCannotLeak() {
+        assertFalse(covered().onLeaveTab().covering)
+        var c = NavCover().expect(NavIntent.HISTORY, 0).onPageStarted(10).onLeaveTab()
+        assertFalse(c.waitingHistoryCommit)
+        assertFalse(c.tick(10 + NavCover.HISTORY_MISS_MS).covering)
+    }
+
+    @Test fun downloadOrScriptAbortUncovers() {
+        assertFalse(NavCover().beginLoad(0).abort().covering)
+    }
+
+    @Test fun safetyTimeoutRemovesCover() {
+        val c = NavCover().beginLoad(0)
+        assertTrue(c.tick(NavCover.TIMEOUT_MS).covering)
+        assertFalse(c.tick(NavCover.TIMEOUT_MS + 1).covering)
+        // 缓存未命中盖上之后，同样受 20 秒超时约束
+        val miss = NavCover().expect(NavIntent.HISTORY, 0).onPageStarted(0).tick(NavCover.HISTORY_MISS_MS)
+        assertTrue(miss.covering)
+        assertFalse(miss.tick(NavCover.HISTORY_MISS_MS + NavCover.TIMEOUT_MS + 1).covering)
+    }
+
+    @Test fun coverColorsMatchStripFallbacks() {
+        assertEquals(0xFFFFFFFF, NavCover.coverArgb(false))
+        assertEquals(0xFF16181E, NavCover.coverArgb(true))
+    }
+
+    @Test fun progressShownWhileCovering() {
+        assertEquals(0.08f, NavCover.shownProgress(true, 1f)!!, 0f)
+        assertEquals(0.4f, NavCover.shownProgress(true, 0.4f)!!, 0f)
+        assertNull(NavCover.shownProgress(false, 1f))
+    }
+
+    @Test fun sameDocumentNavigationDoesNotCoverAndVisitedHistoryAbortsAwaitingStart() {
+        assertTrue(NavCover.sameDocument("https://a.com/p", "https://a.com/p#sec"))
+        assertTrue(NavCover.sameDocument("https://a.com/p/", "https://a.com/p#sec"))
+        assertFalse(NavCover.sameDocument("https://a.com/p", "https://a.com/other"))
+        assertFalse(NavCover.sameDocument(null, "https://a.com/p"))
+        // 误对同文档调用了 beginLoad：没有 onPageStarted，只改 fragment 的 history 更新必须揭开
+        val waiting = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://a.com/p#sec")
+        assertTrue(waiting.covering)
+        assertTrue(waiting.awaitingStart)
+        val after = waiting.onVisitedHistory("https://a.com/p#sec")
+        assertFalse(after.covering)
+        assertFalse(after.awaitingStart)
+        // 已经 onPageStarted 的正常导航：visited history 不得误揭
+        val real = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/").onPageStarted(1)
+        assertTrue(real.covering)
+        assertTrue(real.onVisitedHistory("https://b.com/").covering)
+        // commit 在 awaitingStart 时也不揭（等真正开始或 visited history）
+        assertTrue(NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/").onCommitVisible().covering)
+        assertFalse(NavCover().beginLoad(0).onPageStarted(1).onCommitVisible().covering)
+    }
+
+    @Test fun visitedHistoryUncoversOnlyFragmentChangeNotPushState() {
+        val load = NavCover().beginLoad(0, fromUrl = "https://a.com/old", targetUrl = "https://b.com/new")
+        // 旧页 pushState 只改 hash：不得揭开
+        assertTrue(load.onVisitedHistory("https://a.com/old#x").covering)
+        assertTrue(load.onVisitedHistory("https://a.com/old#x").awaitingStart)
+        // 旧页 pushState 改 path：不得揭开
+        assertTrue(load.onVisitedHistory("https://a.com/other").covering)
+        // 真正的同文档目标（只差 fragment）才揭开
+        val hash = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://a.com/p#sec")
+        assertFalse(hash.onVisitedHistory("https://a.com/p#sec").covering)
+    }
+
+    @Test fun historyMissPollIsNotDelayedByOneSecondTimeoutTick() {
+        val c = NavCover().expect(NavCover.NavIntent.HISTORY, 0).onPageStarted(100)
+        assertTrue(c.waitingHistoryCommit)
+        assertFalse(c.covering)
+        assertEquals(NavCover.HISTORY_MISS_MS, c.nextPollDelay(100))
+        assertEquals(50L, c.nextPollDelay(200))
+        // 已在盖板超时轮询时，间隔最多 1 秒；进入 waitingHistory 后必须立刻按 150ms 重算
+        val covered = NavCover().beginLoad(0)
+        assertTrue(covered.nextPollDelay(0) <= 1_000L)
+        assertTrue(c.nextPollDelay(100) <= NavCover.HISTORY_MISS_MS)
+        assertTrue(c.nextPollDelay(100) < 1_000L)
+    }
+}
