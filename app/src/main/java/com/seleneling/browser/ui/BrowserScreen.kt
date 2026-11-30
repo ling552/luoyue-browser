@@ -1009,7 +1009,7 @@ fun BrowserScreen(
                 },
                 onPageFinished = { v, url ->
                     val finishedUrlEarly = url ?: v.url
-                    t.navCover = t.navCover.onPageFinished(finishedUrlEarly)
+                    t.navCover = t.navCover.onPageFinished(finishedUrlEarly, v.url)
                     v.invalidate()
                     v.postInvalidateOnAnimation()
                     if (!isIncognito && url != null) { // 隐身不写历史（IncognitoPolicy.shouldRecordHistory）
@@ -1071,7 +1071,7 @@ fun BrowserScreen(
                 },
                 onPageBackground = { c -> if (t.id == activeId) pageCssBg = c },
                 onPageCommitVisible = { url ->
-                    t.navCover = t.navCover.onCommitVisible(url)
+                    t.navCover = t.navCover.onCommitVisible(url, t.webView?.url)
                     t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
                     loginCapture?.onPageCommitVisible(t.id, url)
                 },
@@ -1398,7 +1398,7 @@ fun BrowserScreen(
         if (v != null && isTabLoading(t)) {
             runCatching { v.stopLoading() }
             t.progress = 1f
-            t.navCover = t.navCover.onPageFinished()
+            t.navCover = t.navCover.abort()
             return
         }
         t.canGoBack = false

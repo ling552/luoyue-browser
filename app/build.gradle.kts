@@ -13,8 +13,8 @@ android {
         applicationId = "com.seleneling.browser"
         minSdk = 26
         targetSdk = 37
-        versionCode = 32
-        versionName = "0.3.16"
+        versionCode = 33
+        versionName = "0.3.17"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

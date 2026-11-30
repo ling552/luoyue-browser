@@ -14,12 +14,15 @@ package com.seleneling.browser.tab
  * 揭开：onPageCommitVisible；主框架出错页；用户停止加载；onPageFinished；渲染进程崩溃；
  * 关闭或切走该标签；以及 20 秒超时。等待 onPageStarted 期间，旧页的 finish / commit / 错误不能揭开。
  *
- * 0.3.16：真机偶发漏掉 onPageStarted 时，[onPageFinished] / [onProgress] / [onCommitVisible] 只认
- * 「完成地址与旧页不同」会卡住——目标页经重定向回到旧页地址、或完成地址拿不到时，盖板揭不开，
- * 页面显示加载完成却一直空白，非得再刷新一次（刷新走 RELOAD 意图才揭开）。因此再加两条兜底：
- * 完成地址就是本次目标地址（[targetUrl]）时揭开；本次加载进度已到 100%（[progressDone]）时，
- * 完成事件一定属于已加载完的新页而不是旧页残留，也揭开。旧页残留的 finish 到达时新加载进度
- * 尚未到 100%，不会被这两条误揭。
+ * 0.3.17：0.3.16 的两条兜底仍不够——真机上还会出现「加载完成却一直空白，非得再刷新」。
+ * 剩余缺口都在 onPageStarted 被漏掉时：① onPageFinished 的地址拿不到（null）时直接返回，
+ * 即使进度已到 100% 也不揭开；② 目标页重定向回旧页地址、且进度在 onPageFinished 到达时
+ * 还没到 0.99，三个地址比对全失败，盖板只能等 20 秒超时；③ 进度到 100% 后若当前地址仍像
+ * 旧页，onProgress 只记 progressDone 不揭开，之后再无事件能揭开。
+ * 因此再加三条：进度到 100% 直接揭开（进度是本次加载自己的信号，与地址无关）；onPageFinished
+ * 先看 progressDone 再看地址是否为空；完成/提交地址与 WebView 当前地址一致时揭开——完成
+ * 的文档就是当前正显示的文档；重定向回旧页时当前地址也是旧页，正好揭开；而旧页残留的
+ * finish 到达时 WebView 当前地址已是新页，不会误揭（0.3.13 的保护仍在）。
  */
 data class NavCover(
     val covering: Boolean = false,
@@ -76,10 +79,13 @@ data class NavCover(
      * 新页第一帧可见（含缓存命中的前进 / 后退）。
      * 0.3.16：等待 onPageStarted 期间也揭开——只要提交的地址是本次目标、或已不是旧页，
      * 那就是新页的首帧，不是旧页残留；地址拿不到或仍是旧页时继续等。
+     * 0.3.17：提交地址与 WebView 当前地址一致时也揭开——提交的就是当前正显示的文档；
+     * 重定向回旧页时当前地址也是旧页，正好揭开；旧页残留的提交到达时当前地址已是新页，不误揭。
      */
-    fun onCommitVisible(committedUrl: String? = null): NavCover {
+    fun onCommitVisible(committedUrl: String? = null, currentUrl: String? = null): NavCover {
         if (!awaitingStart) return uncover()
         if (committedUrl.isNullOrBlank()) return this
+        if (!currentUrl.isNullOrBlank() && sameDocument(committedUrl, currentUrl)) return uncover()
         if (sameDocument(targetUrl, committedUrl)) return uncover()
         if (!sameDocument(fromUrl, committedUrl)) return uncover()
         return this
@@ -89,21 +95,29 @@ data class NavCover(
      * 兜底：加载结束（含出错页）。
      * 0.3.16：等待 onPageStarted 期间，完成地址是本次目标、或本次进度已到 100% 时也揭开
      * （目标页重定向回旧页地址、或完成地址拿不到的旧逻辑会永久盖住，见类注释）。
+     * 0.3.17：先看 progressDone 再看地址是否为空（地址拿不到但进度已到 100% 也要揭开）；
+     * 完成地址与 WebView 当前地址一致时揭开——完成的就是当前正显示的文档。
      */
-    fun onPageFinished(finishedUrl: String? = null): NavCover {
+    fun onPageFinished(finishedUrl: String? = null, currentUrl: String? = null): NavCover {
         if (!awaitingStart) return uncover()
+        if (progressDone) return uncover()
         if (finishedUrl.isNullOrBlank()) return this
         // 0.3.13：部分真机 WebView 偶发漏掉 onPageStarted，若完成地址已不是旧文档，立即揭开盖板避免永久白屏
+        if (!currentUrl.isNullOrBlank() && sameDocument(finishedUrl, currentUrl)) return uncover()
         if (sameDocument(targetUrl, finishedUrl)) return uncover()
-        if (progressDone) return uncover()
         if (!sameDocument(fromUrl, finishedUrl)) return uncover()
         return this
     }
 
-    /** 0.3.13：进度已达 100% 且主文档已切离旧页时，兜底揭开盖板。 */
+    /**
+     * 0.3.13：进度已达 100% 且主文档已切离旧页时，兜底揭开盖板。
+     * 0.3.17：进度到 100% 直接揭开——进度是本次加载自己的信号，与地址无关；目标页重定向
+     * 回旧页、且 onPageFinished 先于进度 100% 到达时，只有这一条能揭开盖板。
+     */
     fun onProgress(progress: Float, currentUrl: String? = null): NavCover {
         if (!covering || progress < 0.99f) return this
         val done = copy(progressDone = true)
+        if (progress >= 1.0f) return done.uncover()
         if (!awaitingStart) return done.uncover()
         if (!currentUrl.isNullOrBlank() && sameDocument(targetUrl, currentUrl)) return done.uncover()
         if (!currentUrl.isNullOrBlank() && !sameDocument(fromUrl, currentUrl)) return done.uncover()

@@ -217,10 +217,61 @@ object DownloadTargets {
         return File(context.getExternalFilesDir(type) ?: context.filesDir, "落月").apply { mkdirs() }
     }
 
-    fun guessMime(fileName: String): String {
+    fun guessMime(fileName: String): String = guessMimeOrNull(fileName) ?: "application/octet-stream"
+
+    /**
+     * 0.3.17：按扩展名猜 MIME。MimeTypeMap 在不同系统版本上缺不少常见类型（如 epub / 7z / mkv），
+     * 先补一张常用表再查系统表；都查不到返回 null（调用方决定兜底，不直接给 application/octet-stream，
+     * 那种类型几乎没有应用声明，ACTION_VIEW 会报“没有可以打开这个文件的应用”）。
+     */
+    fun guessMimeOrNull(fileName: String): String? {
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        if (ext.isEmpty()) return null
+        return EXTRA_MIME_BY_EXTENSION[ext]
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
     }
+
+    /**
+     * 0.3.17：打开已下载文件用的 MIME。记录的类型只有具体时才用（服务器常回 application/octet-stream，
+     * 直接拿去 ACTION_VIEW 几乎没有应用能接）；否则按扩展名猜；都猜不到才用通配类型。
+     */
+    fun resolveOpenMime(recordedMime: String?, fileName: String): String {
+        val specific = recordedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+        if (specific != null) return specific
+        return guessMimeOrNull(fileName) ?: "*/*"
+    }
+
+    /** MimeTypeMap 常缺的常见下载类型（标准 MIME，系统表查不到时补上）。 */
+    private val EXTRA_MIME_BY_EXTENSION = mapOf(
+        "apk" to "application/vnd.android.package-archive",
+        "apks" to "application/vnd.android.package-archive",
+        "xapk" to "application/vnd.android.package-archive",
+        "epub" to "application/epub+zip",
+        "mobi" to "application/x-mobipocket-ebook",
+        "azw3" to "application/vnd.amazon.ebook",
+        "7z" to "application/x-7z-compressed",
+        "rar" to "application/vnd.rar",
+        "mkv" to "video/x-matroska",
+        "mka" to "audio/x-matroska",
+        "opus" to "audio/opus",
+        "cbz" to "application/vnd.comicbook+zip",
+        "cbr" to "application/vnd.comicbook-rar",
+        "torrent" to "application/x-bittorrent",
+        "dmg" to "application/x-apple-diskimage",
+        "iso" to "application/x-iso9660-image",
+        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "md" to "text/markdown",
+        "wasm" to "application/wasm",
+        "heic" to "image/heic",
+        "heif" to "image/heif",
+        "avif" to "image/avif",
+        "ttf" to "font/ttf",
+        "otf" to "font/otf",
+        "woff" to "font/woff",
+        "woff2" to "font/woff2",
+    )
 }
 
 @RequiresApi(Build.VERSION_CODES.Q)

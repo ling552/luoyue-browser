@@ -53,24 +53,22 @@ class DownloadBridge(private val context: Context) {
         val pair = when {
             item.systemDownloadId != null -> {
                 val uri = manager.getUriForDownloadedFile(item.systemDownloadId)
-                if (uri == null) null else uri to (item.mimeType
-                    ?: manager.getMimeTypeForDownloadedFile(item.systemDownloadId) ?: "*/*")
+                if (uri == null) null else uri to DownloadTargets.resolveOpenMime(
+                    item.mimeType ?: manager.getMimeTypeForDownloadedFile(item.systemDownloadId),
+                    item.fileName,
+                )
             }
             item.localUri != null && item.localUri.startsWith("content:") ->
-                Uri.parse(item.localUri) to (item.mimeType ?: DownloadTargets.guessMime(item.fileName))
+                Uri.parse(item.localUri) to DownloadTargets.resolveOpenMime(item.mimeType, item.fileName)
             item.localUri != null -> {
                 val file = localFile(item)
                 if (file == null || !file.exists()) null else FileProvider.getUriForFile(
                     context, "${context.packageName}.fileprovider", file,
-                ) to (item.mimeType ?: "*/*")
+                ) to DownloadTargets.resolveOpenMime(item.mimeType, item.fileName)
             }
             else -> null
         } ?: return "找不到下载的文件"
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(pair.first, pair.second)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { context.startActivity(intent) }
-            .exceptionOrNull()?.let { "没有可以打开这个文件的应用" }
+        return openDownloadUri(pair.first, pair.second, context::startActivity)
     }
 
     /** 从系统下载器同步进度/完成状态；进入下载页时调用一次即可。 */
@@ -233,4 +231,22 @@ class DownloadBridge(private val context: Context) {
                 !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         }
     }
+}
+
+/**
+ * 0.3.17：用 ACTION_VIEW 打开一个已下载文件。先用具体 MIME 类型调起（只有具体类型才能匹配到
+ * 阅读器 / 播放器 / 办公应用）；没有应用能处理时再退到通配类型试一次（文件管理器可接），仍打不开
+ * 才返回「没有可以打开这个文件的应用」。[launcher] 可注入，便于单测。
+ */
+internal fun openDownloadUri(uri: Uri, mime: String, launcher: (Intent) -> Unit): String? {
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { launcher(intent) }.isSuccess) return null
+    if (mime == "*/*") return "没有可以打开这个文件的应用"
+    val fallback = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, "*/*")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { launcher(fallback) }
+        .exceptionOrNull()?.let { "没有可以打开这个文件的应用" }
 }

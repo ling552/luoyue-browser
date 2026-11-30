@@ -202,7 +202,7 @@ class NavCoverTest {
     // 即使完成地址看起来是旧页（目标重定向回旧页地址）。
     @Test fun missedPageStartedProgressDoneUncoversOnStaleLookingFinish() {
         val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
-            .onProgress(1.0f, null)
+            .onProgress(0.99f, null)
         assertTrue(c.progressDone)
         assertTrue(c.covering)
         assertFalse(c.onPageFinished("https://a.com/p").covering)
@@ -225,14 +225,48 @@ class NavCoverTest {
         assertFalse(load.onCommitVisible("https://c.com/other").covering)
     }
 
-    // 0.3.16：进度到 100% 且当前地址是目标页 → 揭开；进度到 100% 但地址仍是旧页 → 只记进度不揭开，
-    // 等真正完成时再由 onPageFinished 兜底。
-    @Test fun missedPageStartedProgressToTargetUncovers() {
+    // 0.3.17：进度到 100% 直接揭开（进度是本次加载自己的信号，与地址无关）；进度 99% 但地址
+    // 仍是旧页时只记进度不揭开，等真正完成时再由 onPageFinished 兜底。
+    @Test fun missedPageStartedProgressToOneHundredUncovers() {
         val load = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
         assertFalse(load.onProgress(1.0f, "https://b.com/").covering)
-        val still = load.onProgress(1.0f, "https://a.com/p")
+        assertFalse(load.onProgress(1.0f, "https://a.com/p").covering)
+        val still = load.onProgress(0.99f, "https://a.com/p")
         assertTrue(still.covering)
         assertTrue(still.progressDone)
         assertFalse(still.onPageFinished("https://a.com/p").covering)
+    }
+
+    // 0.3.17：目标页重定向回旧页地址——完成地址是旧页，但 WebView 当前地址也是旧页，
+    // 完成的就是当前正显示的文档 → 揭开。
+    @Test fun missedPageStartedRedirectFinishWithCurrentUrlUncovers() {
+        val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+        assertFalse(c.onPageFinished("https://a.com/p", "https://a.com/p").covering)
+        assertFalse(c.onPageFinished("https://a.com/p/", "https://a.com/p").covering)
+    }
+
+    // 0.3.17：上面一条不得误揭旧页残留——完成地址是旧页，但 WebView 当前地址已是新页 → 继续盖。
+    @Test fun missedPageStartedStaleFinishWithNewCurrentUrlStaysCovered() {
+        val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+        assertTrue(c.onPageFinished("https://a.com/p", "https://b.com/").covering)
+        assertTrue(c.onPageFinished("https://a.com/p", "https://b.com/").awaitingStart)
+    }
+
+    // 0.3.17：完成地址拿不到、但本次进度已到 100% 时 → 揭开；进度未到时仍继续等。
+    @Test fun missedPageStartedFinishNullUrlWithProgressDoneUncovers() {
+        val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+            .onProgress(0.99f, null)
+        assertTrue(c.progressDone)
+        assertTrue(c.covering)
+        assertFalse(c.onPageFinished(null).covering)
+        val noProgress = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+        assertTrue(noProgress.onPageFinished(null).covering)
+    }
+
+    // 0.3.17：提交的就是当前正显示的文档（重定向回旧页）→ 揭开；旧页残留的提交、当前地址已是新页 → 继续盖。
+    @Test fun missedPageStartedCommitVisibleWithCurrentUrlUncovers() {
+        val load = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+        assertFalse(load.onCommitVisible("https://a.com/p", "https://a.com/p").covering)
+        assertTrue(load.onCommitVisible("https://a.com/p", "https://b.com/").covering)
     }
 }
