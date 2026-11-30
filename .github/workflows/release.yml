@@ -3,8 +3,8 @@
 # 用途：代替本地打包。之前本地 release 一直用 debug 签名配置，而沙箱里
 # ~/.android/debug.keystore 不持久、每次构建都自动生成一把新密钥，导致
 # v0.3.15/16/17 三个包签名各不相同，手机上无法覆盖更新（签名不一致）。
-# 现在签名密钥以 Secret 存在 GitHub（ANDROID_KEYSTORE_BASE64 /
-# ANDROID_KEYSTORE_PASSWORD），由本工作流在 GitHub Runner 上打包签名，
+# 现在签名密钥以加密文件存在仓库 ci/release.keystore.enc（口令存 Secret
+# ANDROID_KEYSTORE_PASSPHRASE），由本工作流在 GitHub Runner 上解密打包签名，
 # 以后每个版本都是同一把密钥，覆盖更新不再报签名不一致。
 #
 # 触发：Actions 页手动运行（workflow_dispatch），填入本次发布说明。
