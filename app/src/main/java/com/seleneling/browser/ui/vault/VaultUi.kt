@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -237,86 +238,42 @@ fun SavePasswordCard(
     }
 }
 
-/** 0.3.19：已保存账号的底部账号条（与保存卡片同一位置、同一套样式）。 */
-object FillAccountSpec {
-    const val TAG = "fill-account-bar"
-    const val TAG_ACCOUNT = "fill-account-"
-    const val TAG_MORE = "fill-account-more"
-    const val TAG_DISMISS = "fill-account-dismiss"
-    const val TITLE = "使用已保存的账号登录"
+/** 0.3.20：已保存账号的小胶囊（只显示账号名，点一下走指纹验证后填充）。 */
+object FillAccountCapsuleSpec {
+    const val TAG = "fill-account-capsule"
 }
 
 /**
- * 0.3.19：已保存账号的底部账号条。
- * 显示网站图标 + 账号名，不显示密码。点账号 → 指纹/锁屏验证后自动填充。
- * 多账号时默认显示最近使用的一个，点“更多”展开全部。
+ * 0.3.20：已保存账号的小胶囊。
+ * 只放账号名一个 Text，全圆角 pill 形状、紧凑内边距；位置不变（底部居中，
+ * 调用方包一层 Box，padding(bottom = floatingBottomInset())）。
+ * 多账号时调用方只传最近使用的一个（entries.first()，entriesFor 已按
+ * lastUsedAt 倒序排），不展开。点胶囊 → onFill（指纹验证 + 填充在调用方）。
+ * 胶囊上不放关闭按钮：关闭靠调用方清除（导航开始、切走标签、填充成功后）
+ * 与点胶囊外空白处。
  */
 @Composable
-fun FillAccountBar(
-    host: String,
-    url: String,
-    entries: List<com.seleneling.browser.vault.VaultEntry>,
-    onFill: (com.seleneling.browser.vault.VaultEntry) -> Unit,
-    onDismiss: () -> Unit,
+fun FillAccountCapsule(
+    username: String,
+    onFill: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val style = currentCardStyle()
     val light = style == LyCardStyle.LIGHT
-    val shape = RoundedCornerShape(20.dp)
-    var expanded by remember(entries) { mutableStateOf(false) }
-    val shown = if (expanded) entries else listOf(entries.first())
-    val blueText = VaultColors.blueText(style)
-    Column(
+    Box(
         modifier
-            .padding(horizontal = 12.dp)
             .then(
-                if (light) Modifier.faintShadow(shape)
-                else Modifier.shadow(16.dp, shape, ambientColor = Color.Black.copy(0.16f), spotColor = Color.Black.copy(0.16f)),
+                if (light) Modifier.faintShadow(CircleShape)
+                else Modifier.shadow(16.dp, CircleShape, ambientColor = Color.Black.copy(0.16f), spotColor = Color.Black.copy(0.16f)),
             )
-            .clip(shape)
+            .clip(CircleShape)
             .background(contextMenuFill())
-            .then(if (light) Modifier.border(FavoritesCardColors.StrokeWidth, FavoritesCardColors.LightStroke, shape) else Modifier)
-            .padding(16.dp)
-            .testTag(FillAccountSpec.TAG),
+            .then(if (light) Modifier.border(FavoritesCardColors.StrokeWidth, FavoritesCardColors.LightStroke, CircleShape) else Modifier)
+            .clickable(onClick = onFill)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag(FillAccountCapsuleSpec.TAG),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SitePlate(url, host, 36.dp, Modifier.padding(end = 12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(FillAccountSpec.TITLE, color = LyText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(4.dp))
-                Text(host, color = LyTextSecondary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(
-                "关闭", color = blueText, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onDismiss)
-                    .padding(horizontal = 10.dp, vertical = 8.dp).testTag(FillAccountSpec.TAG_DISMISS),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(VaultColors.tile(style))) {
-            shown.forEachIndexed { i, e ->
-                Row(
-                    Modifier.fillMaxWidth().height(48.dp)
-                        .clickable { onFill(e) }
-                        .padding(horizontal = 16.dp)
-                        .testTag(FillAccountSpec.TAG_ACCOUNT + e.id),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(e.username, color = LyText, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text("填充", color = blueText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-                if (i < shown.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = VaultColors.fieldDivider(style))
-            }
-        }
-        if (!expanded && entries.size > 1) {
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    "更多（${entries.size - 1} 个账号）", color = blueText, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { expanded = true }
-                        .padding(horizontal = 12.dp, vertical = 8.dp).testTag(FillAccountSpec.TAG_MORE),
-                )
-            }
-        }
+        Text(username, color = LyText, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

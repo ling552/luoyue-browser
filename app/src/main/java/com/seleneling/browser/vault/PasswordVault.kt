@@ -103,6 +103,14 @@ class PasswordVault(
         commit(_entries.value.filterNot { it.id == id }, _never.value)
     }
 
+    /**
+     * 0.3.20：覆盖导入前清空全部账号。「永不保存」列表保留——它与 entries 在同一个
+     * passwords.json 里，但备份里没有它，清空不能把它一起删掉。
+     */
+    fun clearAll() = synchronized(lock) {
+        commit(emptyList(), _never.value)
+    }
+
     fun addNever(origin: String) = synchronized(lock) {
         if (origin !in _never.value) commit(_entries.value, (_never.value + origin).sorted())
     }

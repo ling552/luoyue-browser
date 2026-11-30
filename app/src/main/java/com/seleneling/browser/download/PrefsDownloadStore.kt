@@ -47,6 +47,19 @@ class PrefsDownloadStore(private val prefs: SharedPreferences) : DownloadStore {
         return _items.value.size
     }
 
+    /**
+     * 添加模式：把备份里的记录按 id 去重合并进现有记录（备份里同 id 的记录覆盖现有那条）。
+     * 未保留的隐身记录不导入。返回新增条数。
+     */
+    @Synchronized
+    fun importJsonMerged(raw: String): Int {
+        val incoming = parseItems(DownloadRecords.filterIncognito(raw))
+        val existingIds = _items.value.map { it.id }.toSet()
+        val added = incoming.count { it.id !in existingIds }
+        save(DownloadRecords.sanitize(_items.value + incoming))
+        return added
+    }
+
     /** 重读磁盘记录（导入等外部写盘后调用，单例 StateFlow 不会自己感知磁盘变化）。 */
     @Synchronized
     fun reload() { _items.value = load() }
@@ -79,8 +92,13 @@ class PrefsDownloadStore(private val prefs: SharedPreferences) : DownloadStore {
         prefs.edit().putString(KEY, arr.toString()).apply()
     }
 
-    private fun load(): List<DownloadItem> = runCatching {
-        val arr = JSONArray(prefs.getString(KEY, null) ?: return emptyList())
+    private fun load(): List<DownloadItem> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        return parseItems(raw)
+    }
+
+    private fun parseItems(raw: String): List<DownloadItem> = runCatching {
+        val arr = JSONArray(raw)
         val loaded = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             DownloadItem(

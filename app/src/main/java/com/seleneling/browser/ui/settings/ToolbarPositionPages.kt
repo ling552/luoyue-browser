@@ -124,6 +124,9 @@ private fun rememberCameraMinHeightDp(): Int {
  * 顶部（默认）/ 底部 → 顶部时开关「浏览网页时收成灵动工具栏」→ 灵动工具栏配色 → 位置微调入口与当前值。
  * 选项列表来自 [ToolbarChoices.OPTIONS]；加上 DYNAMIC 即方案 B（三选一，开关自动隐藏）。
  */
+/** 0.3.20：灵动工具栏自动收回时长选项（秒；0 = 永不）。 */
+private val IslandAutoCollapseOptions = listOf("3 秒" to 3, "5 秒" to 5, "10 秒" to 10, "30 秒" to 30, "永不" to 0)
+
 @Composable
 fun ToolbarPositionPage(settings: BrowserSettings, onWallpaper: Boolean, onUpdate: Update, onBack: () -> Unit, onTune: () -> Unit, onGestures: () -> Unit = {}) {
     FullPage("工具栏位置", onBack, onWallpaper) {
@@ -155,6 +158,14 @@ fun ToolbarPositionPage(settings: BrowserSettings, onWallpaper: Boolean, onUpdat
                 SectionLabel("灵动工具栏", onWallpaper)
                 SettingsCard {
                     InfoRow("胶囊手势", gestureSummary(settings.capsuleGestures), chevron = true, stacked = true, onClick = onGestures)
+                }
+                // 0.3.20：展开后无操作自动收回的时长（默认 5 秒；“永不”则一直展开，直到点网页或滚动）。
+                SectionLabel("自动收回", onWallpaper)
+                SettingsCard {
+                    IslandAutoCollapseOptions.forEachIndexed { i, (label, seconds) ->
+                        if (i > 0) SettingsDivider()
+                        CheckRow(label, settings.islandAutoCollapseSeconds == seconds, isDefault = seconds == 5) { onUpdate { it.copy(islandAutoCollapseSeconds = seconds) } }
+                    }
                 }
                 SectionLabel("灵动工具栏位置微调", onWallpaper)
                 val t = settings.islandTuning

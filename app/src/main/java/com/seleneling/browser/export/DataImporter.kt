@@ -19,7 +19,9 @@ import java.util.zip.ZipInputStream
  *
  * - 备份是 [DataExporter] 写出的 zip：manifest.json + 各类别文件 + 保险箱密文。
  * - 导入前先 [inspect]：校验格式、schemaVersion、每个文件的 SHA-256，并解析出预览；
- *   再按用户勾选的类别 [import]，合并写入（不清空现有数据，见各 [ImportTarget] 方法）。
+ *   再按用户勾选的类别 [import] 写入。默认 [ImportMode.ADD] 合并写入（不清空现有数据，
+ *   见各 [ImportTarget] 方法）；[ImportMode.REPLACE] 则在 parse 成功后先清空已选分类的
+ *   本机数据再写入。
  * - 保险箱密文用备份密码解密；密码不对抛 [ImportFailure.WrongPassword]。
  * - 密码只以 CharArray 传给解密，用完由调用方清零；解密出的明文只在内存里。
  */
@@ -63,10 +65,15 @@ data class BackupPreview(
     val vaultCount: Int,
 )
 
+/** 导入方式（0.3.20）：ADD 把备份数据加进现有数据（去重合并，现有数据保留）；REPLACE 先清空已选分类的本机数据再写入。 */
+enum class ImportMode { ADD, REPLACE }
+
 /** 每类别导入结果：新增条数。保险箱 [vaultSkipped] 是解密后字段缺失而跳过的条数。 */
 data class ImportResult(
     val perCategory: Map<ExportCategory, Int>,
     val vaultSkipped: Int = 0,
+    /** 本次导入用的方式（完成页提示用）。 */
+    val mode: ImportMode = ImportMode.ADD,
 ) {
     val total: Int get() = perCategory.values.sum()
 }
@@ -83,7 +90,7 @@ data class ImportedAdblock(val values: Map<String, TypedSetting>, val files: Map
 /** 备份里的下载记录：过滤后的记录 JSON + 条数（未保留的隐身记录已去掉）。 */
 data class ImportedDownloads(val rawJson: String, val count: Int)
 
-/** 导入的落盘目标（生产接各仓库；测试用假实现）。合并语义见各方法。 */
+/** 导入的落盘目标（生产接各仓库；测试用假实现）。默认合并语义见各方法；覆盖模式先调 [clearCategories] 再写。 */
 interface ImportTarget {
     /** 设置：按导出时的类型原样写回同名键（覆盖），然后重读进内存。返回恢复的键数。 */
     fun applySettings(values: Map<String, TypedSetting>): Int
@@ -117,6 +124,18 @@ interface ImportTarget {
 
     /** 下载记录：记录 JSON 写回 luoyue_downloads 并重读进内存。返回恢复的条数。只导记录，不导文件本身。 */
     fun applyDownloads(rawJson: String): Int
+
+    /** 下载记录（添加模式）：把备份记录按 id 去重合并进现有记录。返回新增条数。 */
+    fun applyDownloadsMerged(rawJson: String): Int
+
+    /**
+     * 覆盖导入前清空所选分类的本机数据。调用方保证在 parse 成功后、写入前调用；
+     * 清空与写入在同一后台任务里连续做。下载记录不走这里：[applyDownloads] 本来就是整段替换。
+     */
+    fun clearCategories(categories: Set<ExportCategory>)
+
+    /** 各分类本机已有数据的条数（只含条数 > 0 的分类；Cookie 是按历史/书签里的域名探测的估计值）。 */
+    fun existingCounts(): Map<ExportCategory, Int>
 }
 
 class DataImporter(private val target: ImportTarget) {
@@ -132,12 +151,23 @@ class DataImporter(private val target: ImportTarget) {
         )
     }
 
-    /** 按选择导入。调用前须已 inspect 过（同一份 zipBytes）。vaultPassword 仅在导入保险箱时需要。 */
-    fun import(zipBytes: ByteArray, selection: Set<ExportCategory>, vaultPassword: CharArray?): ImportResult {
+    /**
+     * 按选择导入。调用前须已 inspect 过（同一份 zipBytes）。vaultPassword 仅在导入保险箱时需要。
+     * [mode] 为 REPLACE 时：parse 成功后先清空已选分类的本机数据再写入——密码错误时 parse 抛错，
+     * 清空不会发生；ADD（默认）保持原有合并语义。
+     */
+    fun import(zipBytes: ByteArray, selection: Set<ExportCategory>, vaultPassword: CharArray?, mode: ImportMode = ImportMode.ADD): ImportResult {
         if (ExportCategory.VAULT in selection) requireNotNull(vaultPassword) { "vault password required" }
         val parsed = parse(zipBytes, vaultPassword = if (ExportCategory.VAULT in selection) vaultPassword else null)
         val counts = LinkedHashMap<ExportCategory, Int>()
         var vaultSkipped = 0
+        if (mode == ImportMode.REPLACE) {
+            // 关键顺序：parse 已成功（含保险箱密码解密通过）才清空；只清备份里有、又被勾选的分类。
+            // 下载记录不走清空：applyDownloads 本来就是整段替换。
+            val toClear = parsed.categories.map { it.first }
+                .filter { it in selection && it != ExportCategory.DOWNLOADS }.toSet()
+            if (toClear.isNotEmpty()) target.clearCategories(toClear)
+        }
         for ((cat, _) in parsed.categories) {
             if (cat !in selection) continue
             when (cat) {
@@ -159,10 +189,13 @@ class DataImporter(private val target: ImportTarget) {
                 ExportCategory.TRANSLATE -> parsed.translate?.let { counts[cat] = target.applyTranslate(it.values, it.memory) }
                 ExportCategory.COOKIES -> parsed.cookies?.let { counts[cat] = target.applyCookies(it) }
                 ExportCategory.ADBLOCK -> parsed.adblock?.let { counts[cat] = target.applyAdblock(it.values, it.files) }
-                ExportCategory.DOWNLOADS -> parsed.downloads?.let { counts[cat] = target.applyDownloads(it.rawJson) }
+                ExportCategory.DOWNLOADS -> parsed.downloads?.let {
+                    counts[cat] = if (mode == ImportMode.REPLACE) target.applyDownloads(it.rawJson)
+                    else target.applyDownloadsMerged(it.rawJson)
+                }
             }
         }
-        return ImportResult(counts, vaultSkipped)
+        return ImportResult(counts, vaultSkipped, mode)
     }
 
     private class ParsedBackup(

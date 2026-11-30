@@ -111,6 +111,9 @@ class PrefsBookmarkRepository(private val prefs: SharedPreferences) : BookmarkRe
 
     override fun remove(id: Long) = save(_bookmarks.value.filter { it.id != id }, _folders.value)
 
+    /** 0.3.20：覆盖导入前清空全部书签与文件夹（之后 id 从头排）。 */
+    override fun clear() = save(emptyList(), emptyList())
+
     override fun removeForUndo(id: Long): Removed<Bookmark>? =
         UndoList.remove(_bookmarks.value) { it.id == id }?.let { (list, removed) -> save(list, _folders.value); removed }
 
@@ -397,6 +400,9 @@ class PrefsReadingListRepository(private val prefs: SharedPreferences) : Reading
         save(_items.value.map { if (it.url == url) it.copy(isRead = read) else it })
 
     override fun remove(url: String) = save(_items.value.filter { it.url != url })
+
+    /** 0.3.20：覆盖导入前清空稍后阅读。 */
+    override fun clear() = save(emptyList())
 
     override fun importMerged(items: List<ReadingListItem>): Int {
         val urls = _items.value.map { it.url }.toSet()

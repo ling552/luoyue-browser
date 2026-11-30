@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -103,6 +104,13 @@ class IslandActions(
     /** 动作完成后在胶囊里闪现的短句（0.8 秒）。 */
     val flash: String? = null,
 )
+
+/**
+ * 0.3.20：胶囊手势执行门——下拉刷新要求页面在顶部，其余手势（后退 / 前进等）不受影响。
+ * 纯函数，便于单测：页面不在顶部时下拉不刷新、在顶部时刷新。
+ */
+internal fun shouldPerformCapsuleAction(action: CapsuleAction, canPullRefresh: () -> Boolean): Boolean =
+    action != CapsuleAction.REFRESH || canPullRefresh()
 
 /**
  * 灵动工具栏配色（收起胶囊和展开条共用）。零的定稿：跟随主题——浅色主题是浅色胶囊、深色主题是深色胶囊、
@@ -482,7 +490,12 @@ fun DynamicToolbarPill(
             },
             onDragEnd = {
                 val kind = IslandGestures.kind(total.first, total.second, thresholdPx, pullOk, dp)
-                if (kind != null) perform(current.mapping.action(kind))
+                if (kind != null) {
+                    val action = current.mapping.action(kind)
+                    // 0.3.20：胶囊下拉刷新也要页面在顶部（与把手区同门）；页面不在顶部时
+                    // 不执行刷新——滑动中手指落在胶囊上往下划不再误刷新。横滑后退 / 前进不受影响。
+                    if (shouldPerformCapsuleAction(action, current.canPullRefresh)) perform(action)
+                }
                 drag = 0f to 0f
             },
             onDragCancel = { drag = 0f to 0f },
@@ -504,7 +517,10 @@ fun DynamicToolbarPill(
         }
         val (fx, fy) = IslandGestures.feedback(drag.first, drag.second, 8f * dp)
         val hint = IslandGestures.kind(drag.first, drag.second, thresholdPx, pullOk, dp)?.let { g ->
-            com.seleneling.browser.ui.settings.iconFor(current.mapping.action(g))
+            val action = current.mapping.action(g)
+            // 0.3.20：页面不在顶部时不显示刷新提示（下拉不会刷新）。
+            if (action == CapsuleAction.REFRESH && !current.canPullRefresh()) null
+            else com.seleneling.browser.ui.settings.iconFor(action)
         }
         val pillShape = RoundedCornerShape(50)
         fun Modifier.at(r: IslandRect) = this
@@ -650,11 +666,23 @@ fun DynamicToolbarExpanded(
     translateProgress: Float? = null,
     /** 0.3.14：当前标识颜色，展开条内取浅色作为翻译进度填充色。 */
     translateColor: Color? = null,
+    /** 0.3.20：展开条上的任何触摸（包括点空白处）都回调一次，用于自动收回计时重置。 */
+    onInteract: () -> Unit = {},
 ) {
     val palette = rememberIslandPalette(style)
     var bandLeftInWindow by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0f) }
     var bandWidthPx by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0f) }
-    IslandSurface(palette, modifier.fillMaxWidth().padding(horizontal = 8.dp), RoundedCornerShape(28.dp), translateProgress = translateProgress, translateColor = translateColor) {
+    // 0.3.20：只观察触摸、不消费事件——按钮的点按照常响应，空白处点按也能重置计时。
+    val currentOnInteract by rememberUpdatedState(onInteract)
+    val interactModifier = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.type == PointerEventType.Press) currentOnInteract()
+            }
+        }
+    }
+    IslandSurface(palette, modifier.fillMaxWidth().padding(horizontal = 8.dp).then(interactModifier), RoundedCornerShape(28.dp), translateProgress = translateProgress, translateColor = translateColor) {
         androidx.compose.foundation.layout.Column {
             val bandH = (cameraBand - 4.dp).coerceAtLeast(20.dp)
             Box(

@@ -88,6 +88,7 @@ import com.seleneling.browser.data.PinyinMatcher
 import com.seleneling.browser.data.ReadingListItem
 import com.seleneling.browser.data.SuggestionEngine
 import com.seleneling.browser.download.DownloadDates
+import com.seleneling.browser.download.DownloadIcons
 import com.seleneling.browser.download.DownloadItem
 import com.seleneling.browser.download.DownloadSpeedTracker
 import com.seleneling.browser.download.DownloadSpeeds
@@ -1325,7 +1326,8 @@ private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> 
                 LyIcon(
                     when (item.status) {
                         DownloadStatus.FAILED -> LyIcons.Error
-                        DownloadStatus.COMPLETED -> LyIcons.File
+                        // 0.3.20：已完成按文件类型显示对应图标；失败仍优先 Error，进行中仍为下载箭头
+                        DownloadStatus.COMPLETED -> DownloadIcons.icon(item.fileName, item.mimeType)
                         else -> LyIcons.Download
                     },
                     null, DownloadListColors.icon(accent, failed), size = DownloadRowSpec.Icon,

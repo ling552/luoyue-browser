@@ -46,6 +46,9 @@ interface BookmarkRepository {
     /** 删除文件夹；其中的书签和子文件夹上移到父目录（不删书签）。 */
     fun deleteFolder(id: Long)
 
+    /** 0.3.20：覆盖导入前清空全部书签与文件夹（之后 id 从头排）。 */
+    fun clear()
+
     /**
      * 0.3.16：导入备份。按网址去重合并（已存在的网址跳过）；文件夹按 id 合并，id 与现有文件夹
      * 冲突时重编号并重映射书签归属；新增书签重编号（id 从现有最大值往后排），收藏排序顺延。
@@ -80,6 +83,9 @@ interface ReadingListRepository {
     fun add(url: String, title: String)
     fun markRead(url: String, read: Boolean = true)
     fun remove(url: String)
+
+    /** 0.3.20：覆盖导入前清空稍后阅读。 */
+    fun clear()
 
     /** 0.3.16：导入备份。按网址去重合并（已存在的跳过）。返回新增条数。 */
     fun importMerged(items: List<ReadingListItem>): Int

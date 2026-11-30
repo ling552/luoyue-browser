@@ -49,6 +49,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -205,6 +207,59 @@ private sealed class LibraryUndo(val message: String) {
 
 private enum class Sheet { MENU, SHIELD, TEXT_SIZE, SITE_ADBLOCK }
 
+/** 0.3.20：全屏双击返回的时间窗口（毫秒）——2 秒内按两次返回键才退出全屏。 */
+private const val FULLSCREEN_BACK_DOUBLE_MS = 2_000L
+
+/**
+ * 0.3.20：全屏双击返回判定（纯逻辑，便于单测）。第一次按返回键只提示、留在全屏，
+ * 2 秒内第二次按才退出；窗口过期后重新开始计。时钟可注入，测试不用真的 sleep。
+ */
+internal class FullscreenBackPress(
+    private val clock: () -> Long = { android.os.SystemClock.uptimeMillis() },
+) {
+    private var lastPressMs: Long? = null
+
+    /** 返回 true = 退出全屏；false = 只提示，留在全屏。 */
+    fun onBackPressed(): Boolean {
+        val now = clock()
+        val last = lastPressMs
+        return if (last != null && now - last <= FULLSCREEN_BACK_DOUBLE_MS) {
+            lastPressMs = null
+            true
+        } else {
+            lastPressMs = now
+            false
+        }
+    }
+
+    /** 进入 / 退出全屏时清零，避免上一次的按键被误判成双击。 */
+    fun reset() {
+        lastPressMs = null
+    }
+}
+
+/**
+ * 0.3.20：灵动工具栏展开后无操作自动收回。展开时启动计时，时长到就收回；展开条上的
+ * 任何触摸（interactionTick）或时长设置变更都会重启计时；选“永不”（0 秒）不启动。
+ * 只在浏览网页时跑（主页强制展开、弹层打开时不计时）。
+ * 抽成独立 Composable，便于用 Compose 测试的虚拟时钟验证（不用真的等 5 秒）。
+ */
+@Composable
+internal fun IslandAutoCollapseEffect(
+    islandMode: Boolean,
+    collapseAllowed: Boolean,
+    collapsed: Boolean,
+    seconds: Int,
+    interactionTick: Int,
+    onCollapse: () -> Unit,
+) {
+    LaunchedEffect(islandMode, collapseAllowed, collapsed, seconds, interactionTick) {
+        if (!islandMode || !collapseAllowed || collapsed || seconds <= 0) return@LaunchedEffect
+        delay(seconds * 1_000L)
+        onCollapse()
+    }
+}
+
 @Composable
 fun BrowserScreen(
     isIncognito: Boolean,
@@ -359,6 +414,8 @@ fun BrowserScreen(
     var pendingSheet by remember { mutableStateOf<Triple<DownloadItem, DownloadRequest, com.seleneling.browser.ui.downloads.DownloadSheetUi>?>(null) }
     /** 0.3.0 菜单「全屏」：隐藏系统栏和工具栏，返回键 / 从边缘滑出系统栏后返回退出。 */
     var fullscreen by remember { mutableStateOf(false) }
+    /** 0.3.20：全屏双击返回判定（第一次按只提示，2 秒内第二次按才退出）。 */
+    val fullscreenBackPress = remember { FullscreenBackPress() }
     /** 灵动胶囊矩形（窗口像素），用来算胶囊下方的把手区。 */
     var islandPill by remember { mutableStateOf<com.seleneling.browser.ui.chrome.IslandRect?>(null) }
     // 0.3.1：下拉刷新后胶囊下方显示转圈，直到页面加载完（至少 0.7 秒，最多 10 秒）
@@ -431,6 +488,8 @@ fun BrowserScreen(
 
     var rootSize by remember { mutableStateOf(Size.Zero) }
     val collapser = remember { ChromeCollapseController(thresholdPx = with(density) { 36.dp.toPx() }) }
+    /** 0.3.20：灵动工具栏展开条上的交互计数——每次触摸自增一次，重启自动收回计时。 */
+    var islandInteractionTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val collapseAnim = remember { Animatable(0f) }
     var reserveCollapsed by remember { mutableStateOf(false) }
     var webTopLeft by remember { mutableStateOf(Offset.Zero) }
@@ -876,12 +935,25 @@ fun BrowserScreen(
         if (newUrl != null && com.seleneling.browser.tab.NavCover.sameDocument(current, newUrl)) return
         loginCapture?.onLoadInitiated(t.id)
         t.navCover = t.navCover.beginLoad(android.os.SystemClock.uptimeMillis(), fromUrl = current, targetUrl = newUrl)
+        // 0.3.20：新导航开始，进度从 0 起（旧页残留的 1.0 会在新导航一开始就把进度条藏起来）。
+        t.progress = 0f
         if (t.id == activeId) webSnapshot = null
     }
 
     /** 0.3.7：前进 / 后退先不盖（缓存命中）；刷新始终不盖。 */
     fun expectNav(t: BrowserTab, intent: com.seleneling.browser.tab.NavCover.NavIntent) {
         t.navCover = t.navCover.expect(intent, android.os.SystemClock.uptimeMillis())
+    }
+
+    /**
+     * 0.3.20：下拉刷新（胶囊本体 + 把手区）共用的「页面在顶部」门：根 WebView 与内嵌滚动
+     * 容器都在顶部，且 JS 报告的本次触点滚动位置也在顶部。任一不满足都不刷新。
+     */
+    fun capsuleCanPullRefresh(): Boolean {
+        val at = activeTab()
+        val v = at.webView
+        return v != null && v.scrollY <= 0 && !v.canScrollVertically(-1) &&
+            pageScrollY <= 0 && (hitBridges[at.id]?.atTopForPull() != false)
     }
     fun webViewLiveCanGoBack(v: WebView): Boolean =
         v.canGoBack() || runCatching { v.copyBackForwardList().currentIndex > 0 }.getOrDefault(false)
@@ -935,12 +1007,38 @@ fun BrowserScreen(
      * 0.3.19：当前页有已保存账号时，显示底部账号条（与保存卡片互斥）。
      * 门控复用 askSavePasswords（关掉保存询问即关掉填充提示）；隐身永不显示。
      */
+    /**
+     * 0.3.20：只在页面确实有登录表单时才显示已保存账号的胶囊。
+     * 先查保险箱（有账号才继续），再用 [com.seleneling.browser.vault.LoginFill.buildProbeScript]
+     * 异步探测页面 DOM 是否有可见密码框，回调返回 true 才置 [fillOffer]。回调里校验
+     * 标签与 origin，过期回调丢弃；同一 origin 且胶囊已在显示时不再重复探测；
+     * 只在页面加载完成 / 导航时触发一次，不轮询。
+     */
     fun refreshFillOffer(t: BrowserTab) {
         if (t.id != activeId) return
         if (isIncognito || !settingsStore.current.askSavePasswords) { fillOffer = null; return }
         val vault = runCatching { vaultLazy.value }.getOrNull() ?: run { fillOffer = null; return }
         val url = loginCapture?.currentUrl(t.id) ?: t.url
-        fillOffer = com.seleneling.browser.vault.LoginFill.offerFor(url, isIncognito, vault).ifEmpty { null }
+        val origin = com.seleneling.browser.vault.VaultOrigins.of(url) ?: run { fillOffer = null; return }
+        val entries = com.seleneling.browser.vault.LoginFill.offerFor(url, isIncognito, vault)
+        if (entries.isEmpty()) { fillOffer = null; return }
+        // 同一 origin 且胶囊已在显示，不再重复探测（SPA 多次导航 / onNavigation 与 onPageFinished 各调一次）。
+        if (fillOffer != null && fillOffer?.firstOrNull()?.origin == origin) return
+        val view = t.webView ?: run { fillOffer = null; return }
+        view.evaluateJavascript(com.seleneling.browser.vault.LoginFill.buildProbeScript()) { result ->
+            // 回调执行时再读一次 activeId（委托属性不能 smart cast，先取到局部 val）。
+            val currentActiveId = activeId ?: return@evaluateJavascript
+            val currentUrl = loginCapture?.currentUrl(t.id) ?: t.url
+            val decision = com.seleneling.browser.vault.LoginFill.resolveProbeResult(
+                tabId = t.id,
+                activeTabId = currentActiveId,
+                probedOrigin = origin,
+                currentUrl = currentUrl,
+                probeResult = result,
+                entries = entries,
+            ) ?: return@evaluateJavascript // 过期回调，丢弃，不动 fillOffer
+            fillOffer = decision.ifEmpty { null }
+        }
     }
 
     /**
@@ -1037,6 +1135,8 @@ fun BrowserScreen(
                 onPageStart = { url ->
                     t.adblockBlockedCount = 0
                     t.navCover = t.navCover.onPageStarted(android.os.SystemClock.uptimeMillis())
+                    // 0.3.20：新导航开始，进度从 0 起。
+                    t.progress = 0f
                     loginCapture?.onPageStarted(t.id, url)
                     translators[t.id]?.resetOnNavigation()
                     hitBridges[t.id]?.onNavigation()
@@ -1957,7 +2057,14 @@ fun BrowserScreen(
         onDispose { tabs.forEach { t -> t.webView?.let { TabSleepPolicy.sleep(it) } } }
     }
     // 全屏的返回优先级最高（后声明的 BackHandler 先收到）
-    BackHandler(enabled = fullscreen) { fullscreen = false }
+    // 0.3.20：双击返回键退出全屏——第一次按只提示，2 秒内第二次按才真正退出。
+    BackHandler(enabled = fullscreen) {
+        if (fullscreenBackPress.onBackPressed()) {
+            fullscreen = false
+        } else {
+            toast(context, "再按一次退出全屏")
+        }
+    }
 
     // 背景源：有页面时用网页快照（已模糊的小图），主页/快捷中心/设置用壁纸（预先模糊）
     val onWallpaperScreen = route == null && showHome || route == Route.Hub || route == Route.Settings || route == Route.HomeCustomize || route == Route.TranslateSettings
@@ -1980,7 +2087,7 @@ fun BrowserScreen(
     // 主页也用展开的灵动工具栏（设计稿 46 / 49 扫码与编辑态）；收起只发生在浏览网页时
     val islandMode = settings.dynamicToolbarActive && !fullscreen && route == null && !showOverview
     // 离开网页（主页 / 二级页 / 标签总览）就退出全屏
-    LaunchedEffect(webVisible) { if (!webVisible) fullscreen = false }
+    LaunchedEffect(webVisible) { if (!webVisible) { fullscreen = false; fullscreenBackPress.reset() } }
     SideEffect {
         collapser.islandMode = islandMode
         collapser.enabled = collapseAllowed
@@ -2080,10 +2187,24 @@ fun BrowserScreen(
         if (pullRefreshing && progress !in 0.01f..0.99f) { delay(700); pullRefreshing = false }
     }
     LaunchedEffect(pullRefreshing) { if (pullRefreshing) { delay(10_000); pullRefreshing = false } }
-    val pullRefresh: () -> Unit = {
-        val view = activeTab().webView
-        if (view != null && activeTab().hasPage) { reloadIn(activeTab()); pullRefreshing = true }
+    /** 0.3.20：加载进度超过 2 秒不动（服务器响应慢，Chromium 进度回调停在约 10%），
+     * 进度条切不定态，表示“正在等待响应”，而不是冻住。进度一动就复位。 */
+    var progressStalled by remember { mutableStateOf(false) }
+    LaunchedEffect(progress) {
+        progressStalled = false
+        if (progress in 0.01f..0.99f) {
+            delay(2_000)
+            progressStalled = true
+        }
     }
+    IslandAutoCollapseEffect(
+        islandMode = islandMode,
+        collapseAllowed = collapseAllowed,
+        collapsed = collapser.collapsed,
+        seconds = settings.islandAutoCollapseSeconds,
+        interactionTick = islandInteractionTick,
+        onCollapse = { collapser.collapse() },
+    )
     LaunchedEffect(collapser.collapsed) {
         if (collapser.collapsed) {
             collapseAnim.animateTo(1f, tween(240))
@@ -2198,15 +2319,12 @@ fun BrowserScreen(
                                 val v = at.webView
                                 v != null && v.scrollY <= 0 && !v.canScrollVertically(-1) && pageScrollY <= 0
                             }
-                            frame.canPull = {
-                                val at = activeTab()
-                                val v = at.webView
-                                v != null && v.scrollY <= 0 && !v.canScrollVertically(-1) &&
-                                    pageScrollY <= 0 && (hitBridges[at.id]?.atTopForPull() != false)
-                            }
+                            // 0.3.20：把手区与胶囊本体共用同一套「页面在顶部」门。
+                            frame.canPull = { capsuleCanPullRefresh() }
                             // 0.3.15：本次触点的 JS 滚动位置报告是否已到达；未到达时把手区不判断、不取消，等下一帧。
-                            // 没给当前标签建过桥（不应发生）时按旧行为放行，只用根 WebView 的滚动位置判断。
-                            frame.pullReady = { hitBridges[activeTab().id]?.pullVerdictReady() ?: true }
+                            // 0.3.20：没给当前标签建过桥（不应发生）时 fail-closed，不放行——桥不存在就
+                            // 无法确认内嵌滚动容器是否在顶部，放行可能误刷新。
+                            frame.pullReady = { hitBridges[activeTab().id]?.pullVerdictReady() ?: false }
                             val view = tab.webView
                             if (view == null || tab.renderCrashed) {
                                 // 渲染崩溃页：卸下 WebView，避免旧页从半透明层透出
@@ -2261,13 +2379,23 @@ fun BrowserScreen(
                             tab.navCover = tab.navCover.tick(android.os.SystemClock.uptimeMillis())
                         }
                     }
-                    val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress)
+                    // 0.3.20：首帧未提交时进度条不消失（停在最后一格）；进度长时间不动时切不定态。
+                    val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress, tab.navCover.committed)
                     if (barProgress != null && webVisible && !tab.renderCrashed) {
-                        LinearProgressIndicator(
-                            progress = { barProgress },
-                            modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
-                            color = LyAccent, trackColor = Color.Transparent,
-                        )
+                        if (progressStalled) {
+                            // 正在等待响应：不定态进度条。
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter)
+                                    .testTag(NavCoverSpec.PROGRESS_STALLED_TAG),
+                                color = LyAccent, trackColor = Color.Transparent,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { barProgress },
+                                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                                color = LyAccent, trackColor = Color.Transparent,
+                            )
+                        }
                     }
                     if (tab.renderCrashed && webVisible) {
                         com.seleneling.browser.ui.crash.RenderCrashOverlay(
@@ -2374,6 +2502,8 @@ fun BrowserScreen(
                                 bandGeometry = chipBandGeometry,
                                 translateProgress = trState?.progressFraction,
                                 translateColor = trColor,
+                                // 0.3.20：展开条上的任何触摸都重置自动收回计时。
+                                onInteract = { islandInteractionTick++ },
                             )
                         }
                         // 顶部紧凑工具栏（设计稿 21）：主页 / 快捷中心 / 「顶部」模式浏览
@@ -2396,6 +2526,8 @@ fun BrowserScreen(
                                 onBack = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.BACK) },
                                 onForward = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.FORWARD) },
                                 onRefresh = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.REFRESH) },
+                                // 0.3.20：胶囊下拉刷新接上「页面在顶部」门（与把手区同一套判断）。
+                                canPullRefresh = { capsuleCanPullRefresh() },
                                 mapping = settings.capsuleGestures,
                                 onPerform = { dispatchCapsule(it) },
                                 flash = pillFlash,
@@ -2876,7 +3008,8 @@ fun BrowserScreen(
                             onFullscreen = {
                                 sheet = null
                                 fullscreen = true
-                                toast(context, "已进入全屏，按返回键退出")
+                                fullscreenBackPress.reset()
+                                toast(context, "已进入全屏，双击返回键退出")
                             },
                             onTextSize = { sheet = Sheet.TEXT_SIZE },
                             onSavePage = {
@@ -3004,18 +3137,29 @@ fun BrowserScreen(
                     )
                 }
             }
-            // 0.3.19：已保存账号的底部账号条（与保存卡片 / 恢复卡片同一位置，互斥）。
+            // 0.3.20：已保存账号的小胶囊（只显示账号名，与保存卡片 / 恢复卡片同一位置，互斥）。
+            // 只在页面确实有登录表单时显示（refreshFillOffer 里已用 JS 探测过）；多账号只显示
+            // 最近使用的一个（entries.first()，entriesFor 已按 lastUsedAt 倒序排），不展开。
             val fillEntries = fillOffer
             val showFill = fillEntries != null && fillEntries.isNotEmpty() && !showSave && pendingRestore == null && route == null && !showOverview && !isIncognito
             if (showFill && fillEntries != null) {
+                // 点胶囊外空白处关闭：全屏透明层只观察触摸、不消费事件，网页照常响应；
+                // 胶囊在它上面，点胶囊本身不会落到这层上（点中胶囊走填充）。
+                Box(
+                    Modifier.fillMaxSize().pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.type == PointerEventType.Press) fillOffer = null
+                            }
+                        }
+                    },
+                )
                 val first = fillEntries.first()
                 Box(Modifier.align(Alignment.BottomCenter).padding(bottom = com.seleneling.browser.ui.components.floatingBottomInset())) {
-                    com.seleneling.browser.ui.vault.FillAccountBar(
-                        host = first.host,
-                        url = first.url,
-                        entries = fillEntries,
-                        onFill = { entry -> fillWith(entry) },
-                        onDismiss = { fillOffer = null },
+                    com.seleneling.browser.ui.vault.FillAccountCapsule(
+                        username = first.username,
+                        onFill = { fillWith(first) },
                     )
                 }
             }
@@ -3254,4 +3398,6 @@ private fun cacheMedia(context: android.content.Context, url: String, referer: S
 /** 0.3.7：盖板测试标签。 */
 object NavCoverSpec {
     const val TAG = "nav-cover"
+    /** 0.3.20：进度长时间不动时切成的不定态进度条（正在等待响应）。 */
+    const val PROGRESS_STALLED_TAG = "progress-stalled"
 }

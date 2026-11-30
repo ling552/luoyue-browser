@@ -334,6 +334,8 @@ data class BrowserSettings(
     val dynamicToolbar: Boolean = true,
     val islandPosition: IslandPosition = IslandPosition.FOLLOW_CAMERA,
     val islandStyle: IslandStyle = IslandStyle.FOLLOW_THEME,
+    /** 0.3.20：灵动工具栏展开后无操作自动收回的时长（秒；0 = 永不）。默认 5 秒。 */
+    val islandAutoCollapseSeconds: Int = 5,
     /** 灵动工具栏位置微调（设置 · 灵动工具栏微调）；默认全自动、对齐挖孔中心。 */
     val islandTuning: IslandTuning = IslandTuning.AUTO,
     /** 脚本总开关；隐身中默认不运行（IncognitoPolicy.shouldRunUserScripts）。 */
@@ -482,6 +484,7 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         dynamicToolbar = prefs.getBoolean(K_DYNAMIC, true),
         islandPosition = enumOr(prefs.getString(K_ISLAND, null), IslandPosition.FOLLOW_CAMERA),
         islandStyle = enumOr(prefs.getString(K_ISLAND_STYLE, null), IslandStyle.FOLLOW_THEME),
+        islandAutoCollapseSeconds = prefs.getInt(K_ISLAND_AUTO_COLLAPSE, 5).coerceIn(0, 30),
         islandTuning = IslandTuning(
             offsetX = prefs.getInt(K_ISLAND_DX, 0).coerceIn(IslandTuning.OFFSET_X_RANGE),
             offsetY = prefs.getInt(K_ISLAND_DY, 0).coerceIn(IslandTuning.OFFSET_Y_RANGE),
@@ -536,6 +539,7 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
             .putBoolean(K_DYNAMIC, s.dynamicToolbar)
             .putString(K_ISLAND, s.islandPosition.name)
             .putString(K_ISLAND_STYLE, s.islandStyle.name)
+            .putInt(K_ISLAND_AUTO_COLLAPSE, s.islandAutoCollapseSeconds)
             .putInt(K_ISLAND_DX, s.islandTuning.offsetX)
             .putInt(K_ISLAND_DY, s.islandTuning.offsetY)
             .putInt(K_ISLAND_GAP, s.islandTuning.gap ?: -1)
@@ -585,6 +589,7 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         private const val K_ISLAND = "islandPosition"
         private const val K_DYNAMIC = "dynamicToolbar"
         private const val K_ISLAND_STYLE = "islandStyle"
+        private const val K_ISLAND_AUTO_COLLAPSE = "islandAutoCollapseSeconds"
         private const val K_ISLAND_DX = "islandOffsetX"
         private const val K_ISLAND_DY = "islandOffsetY"
         /** -1 = 自动。 */

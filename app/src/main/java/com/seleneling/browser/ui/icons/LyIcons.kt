@@ -100,6 +100,14 @@ object LyIcons {
     @DrawableRes val Error = R.drawable.msr_error
     @DrawableRes val Script = R.drawable.msr_data_object
     @DrawableRes val PriorityHigh = R.drawable.msr_priority_high
+    // 0.3.20 下载按文件类型图标（Material Symbols Rounded 官方矢量，见 docs/图标清单.md）
+    @DrawableRes val PictureAsPdf = R.drawable.msr_picture_as_pdf
+    @DrawableRes val AudioFile = R.drawable.msr_audio_file
+    @DrawableRes val VideoFile = R.drawable.msr_video_file
+    @DrawableRes val FolderZip = R.drawable.msr_folder_zip
+    @DrawableRes val Description = R.drawable.msr_description
+    @DrawableRes val Android = R.drawable.msr_android
+    @DrawableRes val Terminal = R.drawable.msr_terminal
     // 0.3.8 扫码 / 建议填入 / 快捷引擎拖动
     @DrawableRes val QrScanner = R.drawable.msr_qr_code_scanner
     @DrawableRes val FlashlightOn = R.drawable.msr_flashlight_on

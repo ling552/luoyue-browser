@@ -394,7 +394,9 @@ class Release035Test {
         assertEquals(IslandGesture.NONE, IslandGestures.classify(t * 1.5f, t * 1.4f, t, dp = dp))
         assertEquals(com.seleneling.browser.settings.CapsuleGesture.RIGHT, IslandGestures.kind(t, 0f, t, dp = dp))
         assertEquals(com.seleneling.browser.settings.CapsuleGesture.LEFT, IslandGestures.kind(-t, 0f, t, dp = dp))
-        assertEquals(com.seleneling.browser.settings.CapsuleGesture.DOWN, IslandGestures.kind(0f, 16f * dp, t, dp = dp))
+        // 0.3.20：胶囊下拉阈值从 16dp 统一到把手区的 72dp，16dp 不再算下拉刷新。
+        assertEquals(null, IslandGestures.kind(0f, 16f * dp, t, dp = dp))
+        assertEquals(com.seleneling.browser.settings.CapsuleGesture.DOWN, IslandGestures.kind(0f, 72f * dp, t, dp = dp))
     }
 
     // —— 条带：CSS 纯色，滚动收起（设计稿 39） ——

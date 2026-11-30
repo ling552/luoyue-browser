@@ -4,11 +4,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -126,7 +128,8 @@ class IslandTuningPageTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithText("自动 $expected dp").assertIsDisplayed()
+        // 0.3.20：页里多了“自动收回”分区，“中间留空宽度”行可能被顶出可视区，先滚到它再断言。
+        rule.onNodeWithText("自动 $expected dp").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("调整位置（在真实屏幕上调）").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("中间留空宽度").assertIsDisplayed()
@@ -231,5 +234,30 @@ class IslandTuningPageTest {
         assertEquals(1, settings.islandTuning.offsetX)
         assertTrue(settings.islandTuning.gap != null)
         rule.onNodeWithText("浏览网页时收成灵动工具栏").assertIsDisplayed()
+    }
+
+    // —— 0.3.20：灵动工具栏自动收回时长 ——
+    @Test fun autoCollapseDefaultIsFiveSeconds() {
+        assertEquals(5, BrowserSettings().islandAutoCollapseSeconds)
+    }
+
+    @Test fun autoCollapseRowShowsOnlyWhenDynamicToolbarActive() {
+        // 灵动工具栏开启时显示“自动收回”选项，默认 5 秒；点选 10 秒写入设置
+        settings = BrowserSettings()
+        rule.setContent {
+            LuoyueTheme {
+                SettingsScreen(settings, "晨雾", false, SettingsActions({}, {}, { f -> settings = f(settings) }, {}, {}), SettingsSubPage.TOOLBAR_POSITION)
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("自动收回").assertIsDisplayed()
+        rule.onNodeWithText("5 秒").assertIsDisplayed()
+        rule.onNodeWithText("10 秒").performClick()
+        rule.waitForIdle()
+        assertEquals(10, settings.islandAutoCollapseSeconds)
+        // 灵动工具栏关掉后不再显示
+        settings = BrowserSettings(dynamicToolbar = false)
+        rule.waitForIdle()
+        rule.onAllNodesWithText("自动收回").assertCountEquals(0)
     }
 }

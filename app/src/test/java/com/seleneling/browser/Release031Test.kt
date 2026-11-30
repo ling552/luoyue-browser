@@ -231,8 +231,8 @@ class Release031Test {
 
     @Test fun pullOnPillRefreshesAndTapIsTheOnlyWayToExpand() {
         val t = IslandGestures.THRESHOLD_DP * dp
-        assertEquals(IslandGesture.REFRESH, IslandGestures.classify(0f, 16f * dp, t))
-        assertEquals(IslandGesture.NONE, IslandGestures.classify(0f, 16f * dp, t, pullAllowed = false))
+        assertEquals(IslandGesture.REFRESH, IslandGestures.classify(0f, 72f * dp, t))
+        assertEquals(IslandGesture.NONE, IslandGestures.classify(0f, 72f * dp, t, pullAllowed = false))
         assertTrue(IslandGesture.entries.none { it.name == "EXPAND" })
         assertEquals(HandlePull.PENDING, IslandGestures.handlePull(0f, 17f * dp, dp))
         assertEquals(HandlePull.TRIGGER, IslandGestures.handlePull(0f, 74f * dp, dp))

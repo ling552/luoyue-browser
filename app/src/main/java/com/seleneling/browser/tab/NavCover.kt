@@ -19,6 +19,11 @@ package com.seleneling.browser.tab
  * 露出白底 WebView，非得再刷新才显示。因此再加一个 committed（首帧已提交）：
  * 正常导航下，进度 100% 与 onPageFinished 都要等首帧提交才揭开；onPageStarted 漏掉
  * 时（awaitingStart）仍保留 0.3.17 的兜底，进度 100% / 完成事件可以直接揭开。
+ *
+ * 0.3.20：0.3.19 的兜底仍有缺口——慢网页上 onPageStarted 被漏掉时，进度 100% /
+ * 完成事件照样直接揭开，首帧没提交就露出白底，进度条也随之隐藏。awaitingStart
+ * 分支也要等首帧提交：进度 100% / 完成事件到达、但首帧还没提交时不揭开，等
+ * onPageCommitVisible 或 20 秒超时。首帧提交是唯一的揭开信号（超时除外）。
  */
 data class NavCover(
     val covering: Boolean = false,
@@ -99,13 +104,16 @@ data class NavCover(
      * 完成地址与 WebView 当前地址一致时揭开——完成的就是当前正显示的文档。
      * 0.3.19：正常导航（已 onPageStarted）下，首帧未提交时完成事件不揭开——慢网页
      * 资源跑完但首帧还没提交，揭开会露出白底；等 onCommitVisible 或 20 秒超时。
-     * 等待 onPageStarted 期间的分支保持 0.3.17 的兜底不变。
+     * 0.3.20：等待 onPageStarted 期间也一样——完成事件不代表首帧已提交，首帧未提交
+     * 时不揭开，等 onPageCommitVisible 或 20 秒超时。下面 0.3.16/0.3.17 的地址兜底
+     * 只在已提交时才走到（此时盖板其实已由 onPageCommitVisible 揭开）。
      */
     fun onPageFinished(finishedUrl: String? = null, currentUrl: String? = null): NavCover {
         if (!awaitingStart) {
             if (!committed) return this
             return uncover()
         }
+        if (!committed) return this
         if (progressDone) return uncover()
         if (finishedUrl.isNullOrBlank()) return this
         // 0.3.13：部分真机 WebView 偶发漏掉 onPageStarted，若完成地址已不是旧文档，立即揭开盖板避免永久白屏
@@ -122,15 +130,19 @@ data class NavCover(
      * 0.3.19：进度到 100% 只代表资源跑完，不代表首帧已提交。正常导航下首帧未提交
      * 时只记 progressDone，不揭开，等 onCommitVisible；仍在等 onPageStarted 时
      * （awaitingStart）保留 0.3.17 的兜底——onPageStarted 漏掉时进度是唯一信号。
+     * 0.3.20：awaitingStart 下也不再把进度当揭开信号——慢网页上 onPageStarted 被漏掉
+     * 时，进度 100% 照样不代表首帧已提交；只记 progressDone，等 onCommitVisible
+     * 或 20 秒超时。
      */
     fun onProgress(progress: Float, currentUrl: String? = null): NavCover {
         if (!covering || progress < 0.99f) return this
         val done = copy(progressDone = true)
         if (progress >= 1.0f) {
-            if (committed || awaitingStart) return done.uncover()
+            if (committed) return done.uncover()
             return done
         }
         if (!awaitingStart) return done.uncover()
+        if (!committed) return done
         if (!currentUrl.isNullOrBlank() && sameDocument(targetUrl, currentUrl)) return done.uncover()
         if (!currentUrl.isNullOrBlank() && !sameDocument(fromUrl, currentUrl)) return done.uncover()
         return done
@@ -215,8 +227,13 @@ data class NavCover(
             return base(a) == base(b)
         }
 
-        fun shownProgress(covering: Boolean, progress: Float): Float? = when {
+        /**
+         * 0.3.20：资源跑完（进度 > 0.99）但首帧未提交时，进度条停在最后一格，别消失——
+         * 内容还没可见，进度条消失会让用户以为加载完了。首帧提交后才隐藏。
+         */
+        fun shownProgress(covering: Boolean, progress: Float, committed: Boolean = true): Float? = when {
             progress in 0.01f..0.99f -> progress
+            progress > 0.99f && !committed -> 0.99f
             covering -> 0.08f
             else -> null
         }

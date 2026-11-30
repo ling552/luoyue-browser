@@ -1,6 +1,7 @@
 package com.seleneling.browser
 
 import com.seleneling.browser.settings.BrowserSettings
+import com.seleneling.browser.settings.CapsuleAction
 import com.seleneling.browser.settings.IslandPosition
 import com.seleneling.browser.settings.ToolbarChoice
 import com.seleneling.browser.settings.ToolbarChoices
@@ -11,6 +12,7 @@ import com.seleneling.browser.ui.chrome.IslandGestures
 import com.seleneling.browser.ui.chrome.IslandLayout
 import com.seleneling.browser.ui.chrome.IslandRect
 import com.seleneling.browser.ui.chrome.IslandText
+import com.seleneling.browser.ui.chrome.shouldPerformCapsuleAction
 import com.seleneling.browser.settings.IslandStyle
 import com.seleneling.browser.settings.IslandTuning
 import com.seleneling.browser.settings.IslandHeights
@@ -431,12 +433,20 @@ class DynamicToolbarTest {
         assertEquals(IslandGesture.NONE, IslandGestures.classify(-(t - 1f), 0f, t))
     }
 
-    @Test fun pullDownRefreshesPast16dpWithin30Degrees() {
-        assertEquals(IslandGesture.NONE, IslandGestures.classify(0f, 15f * dp, t))
-        assertEquals(IslandGesture.REFRESH, IslandGestures.classify(0f, 16f * dp, t))
-        assertEquals(IslandGesture.REFRESH, IslandGestures.classify(10f * dp, 20f * dp, t)) // 约 26.6°
-        assertEquals(IslandGesture.NONE, IslandGestures.classify(14f * dp, 20f * dp, t)) // 约 35°，太斜
+    @Test fun pullDownRefreshesPast72dpWithin30Degrees() {
+        assertEquals(IslandGesture.NONE, IslandGestures.classify(0f, 71f * dp, t))
+        assertEquals(IslandGesture.REFRESH, IslandGestures.classify(0f, 72f * dp, t))
+        assertEquals(IslandGesture.REFRESH, IslandGestures.classify(10f * dp, 80f * dp, t)) // 约 7°，夹角够小
+        assertEquals(IslandGesture.NONE, IslandGestures.classify(60f * dp, 80f * dp, t)) // 约 37°，太斜
         assertEquals(IslandGesture.NONE, IslandGestures.classify(0f, -3 * t, t)) // 上滑不做事
+    }
+
+    @Test fun capsulePullRefreshNeedsPageAtTop() {
+        // 0.3.20：页面不在顶部时胶囊下拉不刷新、在顶部时刷新；横滑后退 / 前进不受影响
+        assertFalse(shouldPerformCapsuleAction(CapsuleAction.REFRESH) { false })
+        assertTrue(shouldPerformCapsuleAction(CapsuleAction.REFRESH) { true })
+        assertTrue(shouldPerformCapsuleAction(CapsuleAction.BACK) { false })
+        assertTrue(shouldPerformCapsuleAction(CapsuleAction.FORWARD) { false })
     }
 
     @Test fun pullFromSystemZoneIsLeftToSystem() {

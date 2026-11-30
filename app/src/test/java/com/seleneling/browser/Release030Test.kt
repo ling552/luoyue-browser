@@ -50,9 +50,11 @@ class Release030Test {
 
     @Test fun nightModeTextZoomAndNoImagesArePersisted() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val store = SettingsStore.get(ctx)
-        store.update { it.copy(nightMode = true, noImages = true, textZoom = 130) }
         val prefs = ctx.getSharedPreferences("luoyue_settings", Context.MODE_PRIVATE)
+        // 0.3.20：不用进程单例 get()——Robolectric 每个测试换 Application，先跑的类会把
+        // 单例绑到旧 prefs 上，这里读到的就是旧文件。用 createForTest 直接绑当前测试的 prefs。
+        val store = SettingsStore.createForTest(prefs)
+        store.update { it.copy(nightMode = true, noImages = true, textZoom = 130) }
         assertTrue(prefs.getBoolean("night_mode", false))
         assertTrue(prefs.getBoolean("no_images", false))
         assertEquals(130, prefs.getInt("text_zoom", 0))

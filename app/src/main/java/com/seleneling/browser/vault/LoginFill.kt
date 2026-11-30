@@ -17,6 +17,55 @@ import org.json.JSONObject
  */
 object LoginFill {
     /**
+     * 可见性判定（[buildScript] 与 [buildProbeScript] 共用一份，改一处两处都生效）：
+     * 宽高 > 0 且 visibility/display 可见；取样式抛异常时按可见算。
+     */
+    private const val SHOWN_FN = "function shown(el){ try { var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; } catch (e) { return true; } }"
+
+    /**
+     * 0.3.20：轻量探测脚本——只检测页面有没有可见密码框，不填值、不读账号密码。
+     * 返回布尔值（evaluateJavascript 回调里是 "true"/"false"）：有可见密码框才 true。
+     * 与 [buildScript] 用同一套可见性判定与密码框查找；调用方须保证只在 https
+     * 主框架、非隐身执行（脚本自身也先拦一道：非 https 或非顶层直接返回 false）。
+     * 注意：Robolectric 里 WebView 的 evaluateJavascript 不会真执行 JS，
+     * 端到端“有已保存账号但页面无登录框时不显示”由 BrowserScreen 侧的回归测试覆盖。
+     */
+    fun buildProbeScript(): String {
+        return """
+(function(){
+  if (location.protocol !== 'https:' || window.top !== window) return false;
+  $SHOWN_FN
+  var pws = document.querySelectorAll('input[type=password]');
+  for (var i = 0; i < pws.length; i++) { if (shown(pws[i])) return true; }
+  return false;
+})();
+""".trimIndent()
+    }
+
+    /** evaluateJavascript 探测回调的结果（"true"/"false"，带不带引号都认）解析成布尔值。 */
+    fun parseProbeResult(result: String?): Boolean =
+        result?.trim()?.trim('"') == "true"
+
+    /**
+     * 0.3.20：探测回调的采用判定（纯函数，便于单测；调用方是 BrowserScreen.refreshFillOffer）。
+     * 返回 null = 过期回调（标签已切走或当前 origin 与探测时不一致），调用方不要动 fillOffer；
+     * 返回空列表 = 探测有效但页面无登录框，调用方应隐藏胶囊；
+     * 返回非空 = 显示这批账号。
+     */
+    fun resolveProbeResult(
+        tabId: String,
+        activeTabId: String,
+        probedOrigin: String,
+        currentUrl: String?,
+        probeResult: String?,
+        entries: List<VaultEntry>,
+    ): List<VaultEntry>? {
+        if (tabId != activeTabId) return null
+        if (VaultOrigins.of(currentUrl) != probedOrigin) return null
+        return if (parseProbeResult(probeResult)) entries else emptyList()
+    }
+
+    /**
      * 生成填充脚本。调用方须保证只在 https 主框架、非隐身执行。
      * 找不到可见密码框时脚本直接返回，不做任何事。
      */
@@ -26,7 +75,7 @@ object LoginFill {
         return """
 (function(){
   if (location.protocol !== 'https:' || window.top !== window) return;
-  function shown(el){ try { var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; } catch (e) { return true; } }
+  $SHOWN_FN
   function userFieldFor(pw){
     var scope = pw.form || document;
     var inputs = Array.prototype.slice.call(scope.querySelectorAll('input'));

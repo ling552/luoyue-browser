@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.seleneling.browser.download.DownloadIcons
 import com.seleneling.browser.download.DownloadPresentation
 import com.seleneling.browser.download.DownloadSheetInfo
 import com.seleneling.browser.ui.components.LyCardStyle
@@ -113,12 +114,8 @@ object DownloadSheetTags {
     const val CONFIRM = "download-sheet-confirm"
 }
 
-private fun kindIcon(kind: DownloadSheetInfo.Kind): Int = when (kind) {
-    DownloadSheetInfo.Kind.IMAGE -> LyIcons.Image
-    DownloadSheetInfo.Kind.WEB -> LyIcons.Code
-    DownloadSheetInfo.Kind.PDF, DownloadSheetInfo.Kind.DOCUMENT, DownloadSheetInfo.Kind.TEXT -> LyIcons.ReadingList
-    else -> LyIcons.File
-}
+/** 0.3.20：全部 11 种类型都按共享映射取图标（扩展名角标仍由 [DownloadSheetInfo.badge] 提供）。 */
+private fun kindIcon(kind: DownloadSheetInfo.Kind): Int = DownloadIcons.icon(kind)
 
 /** ModalBottomSheet 版（菜单 / 弹窗一律底部面板）。 */
 @OptIn(ExperimentalMaterial3Api::class)

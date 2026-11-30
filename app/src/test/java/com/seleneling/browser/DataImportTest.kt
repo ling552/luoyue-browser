@@ -1,5 +1,6 @@
 package com.seleneling.browser
 
+import com.seleneling.browser.data.AppData
 import com.seleneling.browser.data.Bookmark
 import com.seleneling.browser.data.BookmarkFolder
 import com.seleneling.browser.data.HistoryEntry
@@ -15,6 +16,7 @@ import com.seleneling.browser.export.DataImporter
 import com.seleneling.browser.export.ExportCategory
 import com.seleneling.browser.export.ExportSource
 import com.seleneling.browser.export.ImportFailure
+import com.seleneling.browser.export.ImportMode
 import com.seleneling.browser.export.ImportTarget
 import com.seleneling.browser.export.ImportedCookie
 import com.seleneling.browser.export.ImportedScript
@@ -145,17 +147,28 @@ class DataImportTest {
         var cookies: List<com.seleneling.browser.export.ImportedCookie>? = null
         var adblock: Pair<Map<String, TypedSetting>, Map<String, ByteArray>>? = null
         var downloadsRaw: String? = null
+        var downloadsMergedRaw: String? = null
+        /** 0.3.20：假的本机已有数据条数；clearCategories 的调用记录（按调用顺序）。 */
+        var existing: Map<ExportCategory, Int> = emptyMap()
+        val cleared = mutableListOf<ExportCategory>()
+        val events = mutableListOf<String>()
         override fun applySettings(values: Map<String, TypedSetting>): Int { settings = values; return values.size }
         override fun applyWallpaper(images: Map<String, ByteArray>, currentId: String?, currentImage: String?): Int {
             wallpaper = Triple(images, currentId, currentImage); return images.size
         }
-        override fun applyHistory(entries: List<HistoryEntry>): Int { history = entries; return entries.size }
+        override fun applyHistory(entries: List<HistoryEntry>): Int {
+            history = entries; events += "apply:history"; return entries.size
+        }
         override fun applyBookmarks(bookmarks: List<Bookmark>, folders: List<BookmarkFolder>): Pair<Int, Int> {
-            this.bookmarks = bookmarks to folders; return bookmarks.size to folders.size
+            this.bookmarks = bookmarks to folders; events += "apply:bookmarks"; return bookmarks.size to folders.size
         }
         override fun applyReadingList(items: List<ReadingListItem>): Int { reading = items; return items.size }
-        override fun applyScripts(scripts: List<ImportedScript>): Int { this.scripts = scripts; return scripts.size }
-        override fun applyVault(credentials: List<ExportedCredential>): Int { vault = credentials; return credentials.size }
+        override fun applyScripts(scripts: List<ImportedScript>): Int {
+            this.scripts = scripts; events += "apply:scripts"; return scripts.size
+        }
+        override fun applyVault(credentials: List<ExportedCredential>): Int {
+            vault = credentials; events += "apply:vault"; return credentials.size
+        }
         override fun applyTranslate(values: Map<String, TypedSetting>, memory: ByteArray?): Int {
             translate = values to memory; return values.size + if (memory != null) 1 else 0
         }
@@ -168,6 +181,13 @@ class DataImportTest {
         override fun applyDownloads(rawJson: String): Int {
             downloadsRaw = rawJson; return org.json.JSONArray(rawJson).length()
         }
+        override fun applyDownloadsMerged(rawJson: String): Int {
+            downloadsMergedRaw = rawJson; return org.json.JSONArray(rawJson).length()
+        }
+        override fun clearCategories(categories: Set<ExportCategory>) {
+            categories.forEach { cleared += it; events += "clear:${it.id}" }
+        }
+        override fun existingCounts(): Map<ExportCategory, Int> = existing
     }
 
     private fun exportAll(): ByteArray {
@@ -255,8 +275,9 @@ class DataImportTest {
         assertEquals(TypedSetting.Str("||example.com^"), abValues["user_rules"])
         assertEquals("||ads.example.com^\n", String(abFiles.getValue("easylist.txt")))
         assertEquals("1234567890\n\n\n5\n\nEasyList\n", String(abFiles.getValue("easylist.meta")))
-        // 下载记录里未保留的隐身记录（d2）不导入，只剩 d1。
-        val dl = org.json.JSONArray(target.downloadsRaw!!)
+        // 下载记录里未保留的隐身记录（d2）不导入，只剩 d1。默认是添加模式，走合并分支。
+        val dl = org.json.JSONArray(target.downloadsMergedRaw!!)
+        assertNull(target.downloadsRaw)
         assertEquals(1, dl.length())
         assertEquals("d1", dl.getJSONObject(0).getString("id"))
     }
@@ -282,6 +303,225 @@ class DataImportTest {
         assertFalse(result.perCategory.containsKey(ExportCategory.VAULT))
         assertNull(target.vault)
         assertNotNull(target.history)
+    }
+
+    // —— 0.3.20：覆盖 / 添加 ——
+
+    @Test fun replaceModeClearsSelectedCategoriesBeforeWriting() {
+        val bytes = exportAll()
+        val target = RecordingTarget()
+        target.existing = mapOf(ExportCategory.HISTORY to 5, ExportCategory.SCRIPTS to 1)
+        val result = DataImporter(target).import(
+            bytes, setOf(ExportCategory.HISTORY, ExportCategory.SCRIPTS), null, ImportMode.REPLACE,
+        )
+        assertEquals(ImportMode.REPLACE, result.mode)
+        // 只清备份里有、又被勾选的分类（按 manifest 顺序）；下载记录不走清空。
+        assertEquals(listOf(ExportCategory.HISTORY, ExportCategory.SCRIPTS), target.cleared)
+        // 先清后写。
+        assertTrue(target.events.indexOf("clear:history") < target.events.indexOf("apply:history"))
+        assertTrue(target.events.indexOf("clear:scripts") < target.events.indexOf("apply:scripts"))
+        assertNotNull(target.history)
+        assertNotNull(target.scripts)
+    }
+
+    @Test fun replaceModeDownloadsUsesWholeReplace() {
+        val bytes = exportAll()
+        val target = RecordingTarget()
+        val result = DataImporter(target).import(
+            bytes, ExportCategory.entries.toSet(), backupPassword.toCharArray(), ImportMode.REPLACE,
+        )
+        assertEquals(ImportMode.REPLACE, result.mode)
+        // 下载记录在覆盖模式走整段替换，不走合并；清空列表里也没有下载记录。
+        assertNotNull(target.downloadsRaw)
+        assertNull(target.downloadsMergedRaw)
+        assertFalse(target.cleared.contains(ExportCategory.DOWNLOADS))
+    }
+
+    @Test fun replaceModeWithWrongPasswordClearsNothing() {
+        val bytes = exportAll()
+        val target = RecordingTarget()
+        try {
+            DataImporter(target).import(
+                bytes, ExportCategory.entries.toSet(), "wrong password".toCharArray(), ImportMode.REPLACE,
+            )
+            fail("wrong password must fail")
+        } catch (e: ImportFailure.WrongPassword) {
+            assertEquals("备份密码不正确", e.message)
+        }
+        // 关键回归：密码错误时 parse 抛错，清在 parse 之后，所以什么都不能清、不能写。
+        assertTrue("密码错误时不得清空任何数据", target.cleared.isEmpty())
+        assertNull(target.history)
+        assertNull(target.vault)
+    }
+
+    @Test fun addModeDoesNotClear() {
+        val bytes = exportAll()
+        val target = RecordingTarget()
+        val result = DataImporter(target).import(
+            bytes, ExportCategory.entries.toSet(), backupPassword.toCharArray(), ImportMode.ADD,
+        )
+        assertEquals(ImportMode.ADD, result.mode)
+        assertTrue(target.cleared.isEmpty())
+        assertNotNull(target.history)
+        // 下载记录在添加模式走合并去重，不走整段替换。
+        assertNotNull(target.downloadsMergedRaw)
+        assertNull(target.downloadsRaw)
+    }
+
+    @Test fun replaceModeClearsRealHistoryAndBookmarks() {
+        val a = app()
+        // 先清掉单例仓库里可能残留的状态（与其它测试隔离）。
+        AppData.history(a).clear()
+        AppData.bookmarks(a).clear()
+        AppData.readingList(a).clear()
+        AppData.history(a).record("https://old.com", "旧记录", 1000L)
+        AppData.bookmarks(a).add("旧书签", "https://old-bookmark.com", false, null)
+        AppData.readingList(a).add("https://old-read.com", "旧稍后读")
+
+        val result = DataImporter(AndroidImportTarget(a)).import(
+            exportAll(), setOf(ExportCategory.HISTORY, ExportCategory.BOOKMARKS), null, ImportMode.REPLACE,
+        )
+        assertEquals(ImportMode.REPLACE, result.mode)
+        assertEquals(listOf("https://a.com", "https://b.com"), AppData.history(a).entries.value.map { it.url })
+        assertEquals(listOf("https://a.com"), AppData.bookmarks(a).bookmarks.value.map { it.url })
+        assertEquals(listOf("https://read.com"), AppData.readingList(a).items.value.map { it.url })
+        // 清空后 id 从头排：新书签的 id 是备份里的 1（不是旧书签的后续编号）。
+        assertEquals(1L, AppData.bookmarks(a).bookmarks.value.single().id)
+    }
+
+    @Test fun addModeKeepsRealHistoryAndBookmarks() {
+        val a = app()
+        AppData.history(a).clear()
+        AppData.bookmarks(a).clear()
+        AppData.readingList(a).clear()
+        AppData.history(a).record("https://old.com", "旧记录", 1000L)
+        AppData.bookmarks(a).add("旧书签", "https://old-bookmark.com", false, null)
+        AppData.readingList(a).add("https://old-read.com", "旧稍后读")
+
+        val result = DataImporter(AndroidImportTarget(a)).import(
+            exportAll(), setOf(ExportCategory.HISTORY, ExportCategory.BOOKMARKS), null, ImportMode.ADD,
+        )
+        assertEquals(ImportMode.ADD, result.mode)
+        val historyUrls = AppData.history(a).entries.value.map { it.url }
+        assertTrue(historyUrls.contains("https://old.com"))
+        assertTrue(historyUrls.contains("https://a.com"))
+        assertTrue(historyUrls.contains("https://b.com"))
+        val bookmarkUrls = AppData.bookmarks(a).bookmarks.value.map { it.url }
+        assertTrue(bookmarkUrls.contains("https://old-bookmark.com"))
+        assertTrue(bookmarkUrls.contains("https://a.com"))
+        assertTrue(AppData.readingList(a).items.value.map { it.url }.contains("https://old-read.com"))
+    }
+
+    @Test fun bookmarkAndReadingListClear() {
+        val prefs = app().getSharedPreferences("luoyue_data_test_clear", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("bookmarks_seeded", true)
+            .putString("bookmarks_json", "[]").putString("bookmark_folders_json", "[]").apply()
+        val bookmarks = PrefsBookmarkRepository(prefs)
+        bookmarks.importMerged(
+            listOf(Bookmark(1, "A", "https://a.com", createdAt = 100)),
+            listOf(BookmarkFolder(1, "工作", createdAt = 90)),
+        )
+        assertEquals(1, bookmarks.bookmarks.value.size)
+        assertEquals(1, bookmarks.folders.value.size)
+        bookmarks.clear()
+        assertTrue(bookmarks.bookmarks.value.isEmpty())
+        assertTrue(bookmarks.folders.value.isEmpty())
+        // 清空后 id 从头排。
+        assertEquals(1L, bookmarks.add("B", "https://b.com").id)
+
+        val reading = PrefsReadingListRepository(prefs)
+        reading.add("https://a.com", "A")
+        assertEquals(1, reading.items.value.size)
+        reading.clear()
+        assertTrue(reading.items.value.isEmpty())
+    }
+
+    @Test fun vaultClearAllKeepsNeverSites() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val file = File(tmp.root, "vault2/passwords.json")
+        val vault = PasswordVault(file, AesGcmVaultCipher { key }) { 1_795_852_800_000L }
+        PasswordVault.setInstanceForTest(vault)
+        try {
+            vault.save("https://github.com", "https://github.com/login", "ling55", "pw")
+            vault.addNever("https://never.example.com")
+            assertEquals(1, vault.count)
+            vault.clearAll()
+            assertEquals(0, vault.count)
+            assertTrue("永不保存列表必须保留", vault.isNever("https://never.example.com"))
+        } finally {
+            PasswordVault.setInstanceForTest(null)
+        }
+    }
+
+    @Test fun scriptClearAllRemovesIndexFilesAndGmValues() {
+        val store = UserScriptStore(app())
+        store.clearAll()
+        assertTrue(store.importInstalled(script, "// test script".toByteArray()))
+        store.gmSet("script-1", "token", "\"abc\"")
+        assertEquals(1, store.scripts.value.size)
+        assertTrue(store.sourceFile("script-1").exists())
+        assertEquals(1, store.gmAll("script-1").length())
+        store.clearAll()
+        assertEquals(0, store.scripts.value.size)
+        assertFalse(store.sourceFile("script-1").exists())
+        assertEquals(0, store.gmAll("script-1").length())
+        // 清空后可重新导入同一脚本。
+        assertTrue(store.importInstalled(script, "// test script".toByteArray()))
+        store.clearAll()
+    }
+
+    @Test fun downloadImportJsonMergedDedupesById() {
+        val prefs = app().getSharedPreferences("luoyue_downloads_test_merge", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        val store = PrefsDownloadStore(prefs)
+        store.importJson("""[{"id":"d1","url":"https://example.com/a.zip","fileName":"a.zip","downloaded":100,"status":"COMPLETED","incognito":false,"keep":false,"created":1000}]""")
+        val added = store.importJsonMerged("""[{"id":"d1","url":"https://example.com/a2.zip","fileName":"a2.zip","downloaded":200,"status":"COMPLETED","incognito":false,"keep":false,"created":1500},{"id":"d2","url":"https://example.com/b.zip","fileName":"b.zip","downloaded":0,"status":"FAILED","incognito":true,"keep":false,"created":2000}]""")
+        // d2 是未保留的隐身记录，不导入；只新增 d1 不算新增（同 id 覆盖）。
+        assertEquals(0, added)
+        assertEquals(listOf("d1"), store.all().map { it.id })
+        assertEquals("a2.zip", store.all().single().fileName)
+
+        val added2 = store.importJsonMerged("""[{"id":"d2","url":"https://example.com/b.zip","fileName":"b.zip","downloaded":0,"status":"FAILED","incognito":false,"keep":false,"created":2000},{"id":"d3","url":"https://example.com/c.zip","fileName":"c.zip","downloaded":0,"status":"COMPLETED","incognito":false,"keep":false,"created":3000}]""")
+        assertEquals(2, added2)
+        assertEquals(listOf("d1", "d2", "d3"), store.all().map { it.id }.sorted())
+        // 再次合并同一批：不新增。
+        assertEquals(0, store.importJsonMerged("""[{"id":"d2","url":"https://example.com/b.zip","fileName":"b.zip","downloaded":0,"status":"FAILED","incognito":false,"keep":false,"created":2000}]"""))
+    }
+
+    @Test fun androidTargetClearCategoriesAndExistingCounts() {
+        val a = app()
+        val target = AndroidImportTarget(a)
+        AppData.history(a).clear()
+        a.getSharedPreferences("luoyue_settings", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+        a.getSharedPreferences("luoyue_settings", android.content.Context.MODE_PRIVATE).edit()
+            .putString("themeMode", "DARK").putBoolean("x_test", true).apply()
+        AppData.history(a).record("https://a.com", "A", 1000L)
+        val counts = target.existingCounts()
+        assertTrue((counts[ExportCategory.SETTINGS] ?: 0) >= 2)
+        assertTrue((counts[ExportCategory.HISTORY] ?: 0) >= 1)
+        target.clearCategories(setOf(ExportCategory.SETTINGS, ExportCategory.HISTORY))
+        val after = target.existingCounts()
+        assertNull(after[ExportCategory.SETTINGS])
+        assertNull(after[ExportCategory.HISTORY])
+        assertEquals(0, a.getSharedPreferences("luoyue_settings", android.content.Context.MODE_PRIVATE).all.size)
+        assertTrue(AppData.history(a).entries.value.isEmpty())
+    }
+
+    @Test fun androidTargetCookieClearWaitsForRemoveAll() {
+        // 先写两条 Cookie，再清：清理必须等 removeAllCookies 回调完成，否则可能吞掉刚写入的。
+        val target = AndroidImportTarget(app())
+        target.applyCookies(
+            listOf(
+                ImportedCookie("example.com", "session=abc123"),
+                ImportedCookie("example.com", "theme=dark"),
+            ),
+        )
+        assertTrue(android.webkit.CookieManager.getInstance().getCookie("https://example.com").orEmpty().contains("session=abc123"))
+        target.clearCategories(setOf(ExportCategory.COOKIES))
+        assertNull(android.webkit.CookieManager.getInstance().getCookie("https://example.com"))
+        // 清完再写仍能写进去（清理没有吞掉后续写入）。
+        assertEquals(1, target.applyCookies(listOf(ImportedCookie("example.com", "after=1"))))
+        assertTrue(android.webkit.CookieManager.getInstance().getCookie("https://example.com").orEmpty().contains("after=1"))
     }
 
     @Test fun notABackupRejected() {

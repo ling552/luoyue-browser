@@ -104,6 +104,16 @@ class UserScriptStore internal constructor(private val context: Context) {
 
     fun setEnabled(id: String, enabled: Boolean) = save(_scripts.value.map { if (it.id == id) it.copy(enabled = enabled) else it })
 
+    /**
+     * 0.3.20：覆盖导入前清空全部脚本：删索引、正文文件与全部 GM 存储。
+     * 不走回收站，无法撤销；GM_setValue 的数据不在备份里，删脚本会连带丢掉这些脚本的 GM 数据。
+     */
+    fun clearAll() {
+        dir().listFiles()?.filter { it.isFile && it.name.endsWith(".user.js") }?.forEach { it.delete() }
+        gmPrefs.edit().clear().apply()
+        save(emptyList())
+    }
+
     fun setHostGranted(id: String, host: String, granted: Boolean) = save(_scripts.value.map {
         if (it.id != id) it else it.copy(grantedHosts = if (granted) it.grantedHosts + host.lowercase() else it.grantedHosts - host.lowercase())
     })
