@@ -1,0 +1,142 @@
+# 落月浏览器发布打包（GitHub Actions）
+#
+# 用途：代替本地打包。之前本地 release 一直用 debug 签名配置，而沙箱里
+# ~/.android/debug.keystore 不持久、每次构建都自动生成一把新密钥，导致
+# v0.3.15/16/17 三个包签名各不相同，手机上无法覆盖更新（签名不一致）。
+# 现在签名密钥以 Secret 存在 GitHub（ANDROID_KEYSTORE_BASE64 /
+# ANDROID_KEYSTORE_PASSWORD），由本工作流在 GitHub Runner 上打包签名，
+# 以后每个版本都是同一把密钥，覆盖更新不再报签名不一致。
+#
+# 触发：Actions 页手动运行（workflow_dispatch），填入本次发布说明。
+# 产物：创建 GitHub 预发布版（tag v<versionName>，目标 main），附件为
+# APK、源码包、SHA256SUMS；同时上传 APK 为 Actions 构件备用。
+# 版本号唯一来源是 app/build.gradle.kts 里的 versionName。
+#
+# 需要的仓库 Secrets（Settings > Secrets and variables > Actions）：
+#   ANDROID_KEYSTORE_BASE64    发布密钥库文件的 base64（luoyue-browser-release.keystore）
+#   ANDROID_KEYSTORE_PASSWORD  密钥库密码（库密码与密钥密码相同）
+#
+# 注意：API 37 平台目前公开渠道下不到（dl.google.com 上 platform-37 404），
+# 这里沿用本地验证过的办法：装 android-36 后复制一份改名 android-37 并改
+# ApiLevel/Platform.Version。等官方放出 platform-37 后删掉这步即可。
+
+name: Release build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: '发布说明（中文，将原样写入 Release 描述）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Provide Android 37 platform (from 36, official 37 not published yet)
+        run: |
+          set -e
+          P36="$ANDROID_HOME/platforms/android-36"
+          P37="$ANDROID_HOME/platforms/android-37"
+          cp -r "$P36" "$P37"
+          sed -i 's/^Pkg\.Desc=.*$/Pkg.Desc=Android SDK Platform 17/' "$P37/source.properties"
+          sed -i 's/^Platform\.Version=.*$/Platform.Version=17/' "$P37/source.properties"
+          sed -i 's/^AndroidVersion\.ApiLevel=.*$/AndroidVersion.ApiLevel=37/' "$P37/source.properties"
+          sed -i 's/^ro\.build\.version\.sdk=.*$/ro.build.version.sdk=37/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.sdk_full=.*$/ro.build.version.sdk_full=37.0/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.release=.*$/ro.build.version.release=17/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.release_or_codename=.*$/ro.build.version.release_or_codename=17/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.release_or_preview_display=.*$/ro.build.version.release_or_preview_display=17/' "$P37/build.prop"
+          sed -i 's|platforms;android-36|platforms;android-37|g' "$P37/package.xml"
+          sed -i 's|<api-level>36</api-level>|<api-level>37</api-level>|' "$P37/package.xml"
+          sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
+          ls "$P37/source.properties" && grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
+
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -e
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
+          test -s "$GITHUB_WORKSPACE/release.keystore"
+
+      - name: Build release APK
+        env:
+          LUOYUE_RELEASE_STORE_FILE: ${{ github.workspace }}/release.keystore
+          LUOYUE_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LUOYUE_RELEASE_KEY_ALIAS: luoyue
+          LUOYUE_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify APK signature and version
+        run: |
+          set -e
+          APK=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -E "package:|targetSdkVersion"
+          CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep 'Signer #1 certificate SHA-256' | awk '{print $NF}')
+          echo "signing cert SHA-256: $CERT"
+          # 必须是专用发布密钥，否则签名又会飘（见文件头说明）
+          EXPECTED=f0fad64f20aca29e1f8945bfb84e90aeedf1b37e0f726c97f3abd5fb858af54f
+          if [ "$CERT" != "$EXPECTED" ]; then
+            echo "签名不是专用发布密钥，停止发布"
+            exit 1
+          fi
+          sha256sum "$APK"
+
+      - name: Prepare release assets
+        run: |
+          set -e
+          VERSION=$(grep -m1 -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          TAG="v$VERSION"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/luoyue-browser-$TAG.apk"
+          git archive --format=zip --prefix="luoyue-browser-$TAG/" HEAD > "release-assets/luoyue-browser-$TAG-source.zip"
+          cd release-assets
+          sha256sum "luoyue-browser-$TAG.apk" "luoyue-browser-$TAG-source.zip" > "SHA256SUMS-$TAG.txt"
+          cat "SHA256SUMS-$TAG.txt"
+          ls -la
+
+      - name: Create pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -e
+          printf '%s\n' "$RELEASE_NOTES" > release-notes.md
+          gh release create "$TAG" \
+            --target main \
+            --title "落月浏览器 $TAG (Pre-release)" \
+            --notes-file release-notes.md \
+            --prerelease \
+            "release-assets/luoyue-browser-$TAG.apk" \
+            "release-assets/luoyue-browser-$TAG-source.zip" \
+            "release-assets/SHA256SUMS-$TAG.txt"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luoyue-browser-${{ env.TAG }}-apk
+          path: app/build/outputs/apk/release/app-release.apk
