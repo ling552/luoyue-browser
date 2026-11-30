@@ -13,6 +13,13 @@ package com.seleneling.browser.tab
  *
  * 揭开：onPageCommitVisible；主框架出错页；用户停止加载；onPageFinished；渲染进程崩溃；
  * 关闭或切走该标签；以及 20 秒超时。等待 onPageStarted 期间，旧页的 finish / commit / 错误不能揭开。
+ *
+ * 0.3.16：真机偶发漏掉 onPageStarted 时，[onPageFinished] / [onProgress] / [onCommitVisible] 只认
+ * 「完成地址与旧页不同」会卡住——目标页经重定向回到旧页地址、或完成地址拿不到时，盖板揭不开，
+ * 页面显示加载完成却一直空白，非得再刷新一次（刷新走 RELOAD 意图才揭开）。因此再加两条兜底：
+ * 完成地址就是本次目标地址（[targetUrl]）时揭开；本次加载进度已到 100%（[progressDone]）时，
+ * 完成事件一定属于已加载完的新页而不是旧页残留，也揭开。旧页残留的 finish 到达时新加载进度
+ * 尚未到 100%，不会被这两条误揭。
  */
 data class NavCover(
     val covering: Boolean = false,
@@ -29,6 +36,8 @@ data class NavCover(
     val fromUrl: String? = null,
     /** beginLoad 的目标地址。 */
     val targetUrl: String? = null,
+    /** 0.3.16：本次加载的进度是否已到 100%（见 [onProgress]）。 */
+    val progressDone: Boolean = false,
 ) {
     enum class NavIntent { NONE, HISTORY, RELOAD }
 
@@ -38,7 +47,7 @@ data class NavCover(
     fun beginLoad(now: Long, fromUrl: String? = null, targetUrl: String? = null): NavCover = copy(
         covering = true, awaitingStart = true, since = now,
         pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
-        fromUrl = fromUrl, targetUrl = targetUrl,
+        fromUrl = fromUrl, targetUrl = targetUrl, progressDone = false,
     )
 
     /** 前进 / 后退 / 刷新之前调用。 */
@@ -49,37 +58,56 @@ data class NavCover(
         return when {
             intent == NavIntent.HISTORY && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
-                waitingHistoryCommit = true, historyStartedAt = now,
+                waitingHistoryCommit = true, historyStartedAt = now, progressDone = false,
             )
             intent == NavIntent.RELOAD && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
-                waitingHistoryCommit = false,
+                waitingHistoryCommit = false, progressDone = false,
             )
             else -> copy(
                 covering = true, awaitingStart = false,
                 since = if (covering) since else now,
-                pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
+                pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false,
             )
         }
     }
 
-    /** 新页第一帧可见（含缓存命中的前进 / 后退）。 */
-    fun onCommitVisible(): NavCover = if (awaitingStart) this else uncover()
+    /**
+     * 新页第一帧可见（含缓存命中的前进 / 后退）。
+     * 0.3.16：等待 onPageStarted 期间也揭开——只要提交的地址是本次目标、或已不是旧页，
+     * 那就是新页的首帧，不是旧页残留；地址拿不到或仍是旧页时继续等。
+     */
+    fun onCommitVisible(committedUrl: String? = null): NavCover {
+        if (!awaitingStart) return uncover()
+        if (committedUrl.isNullOrBlank()) return this
+        if (sameDocument(targetUrl, committedUrl)) return uncover()
+        if (!sameDocument(fromUrl, committedUrl)) return uncover()
+        return this
+    }
 
-    /** 兜底：加载结束（含出错页）。 */
+    /**
+     * 兜底：加载结束（含出错页）。
+     * 0.3.16：等待 onPageStarted 期间，完成地址是本次目标、或本次进度已到 100% 时也揭开
+     * （目标页重定向回旧页地址、或完成地址拿不到的旧逻辑会永久盖住，见类注释）。
+     */
     fun onPageFinished(finishedUrl: String? = null): NavCover {
         if (!awaitingStart) return uncover()
+        if (finishedUrl.isNullOrBlank()) return this
         // 0.3.13：部分真机 WebView 偶发漏掉 onPageStarted，若完成地址已不是旧文档，立即揭开盖板避免永久白屏
-        if (!finishedUrl.isNullOrBlank() && !sameDocument(fromUrl, finishedUrl)) return uncover()
+        if (sameDocument(targetUrl, finishedUrl)) return uncover()
+        if (progressDone) return uncover()
+        if (!sameDocument(fromUrl, finishedUrl)) return uncover()
         return this
     }
 
     /** 0.3.13：进度已达 100% 且主文档已切离旧页时，兜底揭开盖板。 */
     fun onProgress(progress: Float, currentUrl: String? = null): NavCover {
         if (!covering || progress < 0.99f) return this
-        if (!awaitingStart) return uncover()
-        if (!currentUrl.isNullOrBlank() && !sameDocument(fromUrl, currentUrl)) return uncover()
-        return this
+        val done = copy(progressDone = true)
+        if (!awaitingStart) return done.uncover()
+        if (!currentUrl.isNullOrBlank() && sameDocument(targetUrl, currentUrl)) return done.uncover()
+        if (!currentUrl.isNullOrBlank() && !sameDocument(fromUrl, currentUrl)) return done.uncover()
+        return done
     }
 
     /** 主框架网络 / HTTP 错误，将显示错误页。 */
@@ -111,7 +139,7 @@ data class NavCover(
     /** 导航被下载 / 脚本安装 / 外部应用接走，页面不会换。 */
     fun abort(): NavCover = copy(
         covering = false, awaitingStart = false,
-        pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
+        pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false,
     )
 
     /**
@@ -137,7 +165,7 @@ data class NavCover(
         else -> this
     }
 
-    private fun uncover(): NavCover = copy(covering = false, waitingHistoryCommit = false, pendingIntent = NavIntent.NONE)
+    private fun uncover(): NavCover = copy(covering = false, waitingHistoryCommit = false, pendingIntent = NavIntent.NONE, progressDone = false)
 
     override fun toString(): String =
         "NavCover(covering=$covering, awaitingStart=$awaitingStart, intent=$pendingIntent, waitingHistory=$waitingHistoryCommit)"

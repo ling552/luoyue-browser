@@ -169,7 +169,7 @@ fun ExportDataScreen(
 }
 
 @Composable
-private fun CheckBox(on: Boolean, blue: Color) {
+internal fun CheckBox(on: Boolean, blue: Color) {
     val shape = RoundedCornerShape(6.dp)
     Box(
         Modifier.size(22.dp).clip(shape)
@@ -181,7 +181,7 @@ private fun CheckBox(on: Boolean, blue: Color) {
 }
 
 @Composable
-private fun PasswordRow(
+internal fun PasswordRow(
     label: String, value: String, onValue: (String) -> Unit, show: Boolean, tag: String,
     trailing: (@Composable () -> Unit)?,
 ) {

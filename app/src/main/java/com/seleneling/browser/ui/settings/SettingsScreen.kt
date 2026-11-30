@@ -57,6 +57,8 @@ class SettingsActions(
     val onVault: (() -> Unit)? = null,
     /** 0.3.7：设置 > 数据 > 导出数据（设计稿 45）。null = 不显示（隐身窗口）。 */
     val onExport: (() -> Unit)? = null,
+    /** 0.3.16：设置 > 数据 > 导入数据。null = 不显示（隐身窗口）。 */
+    val onImport: (() -> Unit)? = null,
     /** 0.3.11：设置 > 外观 > 主页自定义。 */
     val onHomeCustomize: () -> Unit = {},
 )
@@ -327,10 +329,16 @@ fun SettingsScreen(
                 SettingsDivider()
                 SettingsSwitchRow("视觉效果", settings.visualEffects) { on -> actions.onUpdate { it.copy(visualEffects = on) } }
             }
-            actions.onExport?.let { open ->
+            if (actions.onExport != null || actions.onImport != null) {
                 SectionLabel("数据", onWallpaper)
                 SettingsCard {
-                    SettingsValueRow("导出数据", null, onClick = open)
+                    actions.onImport?.let { open ->
+                        SettingsValueRow("导入数据", null, onClick = open)
+                        if (actions.onExport != null) SettingsDivider()
+                    }
+                    actions.onExport?.let { open ->
+                        SettingsValueRow("导出数据", null, onClick = open)
+                    }
                 }
             }
             SectionLabel("高级", onWallpaper)

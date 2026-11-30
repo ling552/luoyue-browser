@@ -87,6 +87,21 @@ class UserScriptStore internal constructor(private val context: Context) {
         return script
     }
 
+    /**
+     * 0.3.16：导入备份里的脚本。按 id 与「同名同命名空间」去重（已存在则跳过，不覆盖）；
+     * 否则按备份里的 id、启用状态、授权域名原样写入正文文件并追加进索引。
+     * 返回是否新增。
+     */
+    fun importInstalled(script: InstalledScript, source: ByteArray): Boolean {
+        if (_scripts.value.any { it.id == script.id }) return false
+        if (_scripts.value.any { it.meta.name == script.meta.name && it.meta.namespace == script.meta.namespace }) return false
+        val target = sourceFile(script.id)
+        ScriptFileIo.run { target.writeBytes(source) }
+        val stored = script.copy(source = "", sizeBytes = target.length())
+        save(_scripts.value + stored)
+        return true
+    }
+
     fun setEnabled(id: String, enabled: Boolean) = save(_scripts.value.map { if (it.id == id) it.copy(enabled = enabled) else it })
 
     fun setHostGranted(id: String, host: String, granted: Boolean) = save(_scripts.value.map {

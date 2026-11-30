@@ -445,6 +445,11 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         write(next)
     }
 
+    /** 0.3.16：导入备份后重读磁盘设置（直接写 prefs 不会经过 [update]）。 */
+    fun reload() {
+        _state.value = read()
+    }
+
     fun setLiquidGlass(on: Boolean) = update { it.copy(liquidGlass = on) }
 
     fun setSiteProtection(host: String, on: Boolean) = update {

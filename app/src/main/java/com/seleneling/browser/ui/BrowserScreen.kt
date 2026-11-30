@@ -181,6 +181,8 @@ sealed interface Route {
     data object Vault : Route
     /** 0.3.7 设置 > 数据 > 导出数据（设计稿 45）。 */
     data object ExportData : Route
+    /** 0.3.16 设置 > 数据 > 导入数据。 */
+    data object ImportData : Route
     /** 0.3.9 菜单「网页源码」。 */
     data object ViewSource : Route
     /** 0.3.11 设置 > 外观 > 主页自定义。 */
@@ -1069,7 +1071,7 @@ fun BrowserScreen(
                 },
                 onPageBackground = { c -> if (t.id == activeId) pageCssBg = c },
                 onPageCommitVisible = { url ->
-                    t.navCover = t.navCover.onCommitVisible()
+                    t.navCover = t.navCover.onCommitVisible(url)
                     t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
                     loginCapture?.onPageCommitVisible(t.id, url)
                 },
@@ -2475,6 +2477,7 @@ fun BrowserScreen(
                         onScripts = { push(Route.Scripts) },
                         onVault = if (isIncognito) null else ({ push(Route.Vault) }),
                         onExport = if (isIncognito) null else ({ push(Route.ExportData) }),
+                        onImport = if (isIncognito) null else ({ push(Route.ImportData) }),
                         onHomeCustomize = { push(Route.HomeCustomize) },
                         onTranslate = { push(Route.TranslateSettings) },
                         translateSummary = translateConfig.activeFreeEngine()?.let { "${it.label}（免费）" }
@@ -2504,6 +2507,11 @@ fun BrowserScreen(
                     onWallpaper = hasWallpaper,
                 )
                 Route.ExportData -> com.seleneling.browser.ui.export.ExportFlow(
+                    fingerprintSetting = settings.vaultFingerprint,
+                    onBack = { pop() },
+                    onWallpaper = hasWallpaper,
+                )
+                Route.ImportData -> com.seleneling.browser.ui.export.ImportFlow(
                     fingerprintSetting = settings.vaultFingerprint,
                     onBack = { pop() },
                     onWallpaper = hasWallpaper,

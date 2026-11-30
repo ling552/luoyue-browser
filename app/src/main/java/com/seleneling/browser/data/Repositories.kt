@@ -45,6 +45,13 @@ interface BookmarkRepository {
 
     /** 删除文件夹；其中的书签和子文件夹上移到父目录（不删书签）。 */
     fun deleteFolder(id: Long)
+
+    /**
+     * 0.3.16：导入备份。按网址去重合并（已存在的网址跳过）；文件夹按 id 合并，id 与现有文件夹
+     * 冲突时重编号并重映射书签归属；新增书签重编号（id 从现有最大值往后排），收藏排序顺延。
+     * 返回新增书签数与新增文件夹数。
+     */
+    fun importMerged(bookmarks: List<Bookmark>, folders: List<BookmarkFolder>): Pair<Int, Int>
 }
 
 interface HistoryRepository {
@@ -60,6 +67,12 @@ interface HistoryRepository {
     /** 撤销删除；期间又访问过同一网址时合并访问次数。 */
     fun restore(removed: Removed<HistoryEntry>)
     fun clear()
+
+    /**
+     * 0.3.16：导入备份。按网址合并：已存在的网址访问次数累加、取更新的标题与时间；
+     * 不存在的追加。返回新增条数。
+     */
+    fun importMerged(entries: List<HistoryEntry>): Int
 }
 
 interface ReadingListRepository {
@@ -67,6 +80,9 @@ interface ReadingListRepository {
     fun add(url: String, title: String)
     fun markRead(url: String, read: Boolean = true)
     fun remove(url: String)
+
+    /** 0.3.16：导入备份。按网址去重合并（已存在的跳过）。返回新增条数。 */
+    fun importMerged(items: List<ReadingListItem>): Int
 }
 
 /** 纯函数，便于单元测试。 */

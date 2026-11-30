@@ -165,6 +165,58 @@ class PrefsBookmarkRepository(private val prefs: SharedPreferences) : BookmarkRe
         }
     }
 
+    override fun importMerged(bookmarks: List<Bookmark>, folders: List<BookmarkFolder>): Pair<Int, Int> {
+        val currentBookmarks = _bookmarks.value
+        val currentFolders = _folders.value
+        val existingUrls = currentBookmarks.map { it.url }.toSet()
+        // 1) 文件夹按 id 合并：id 相同且同名同父目录视为同一文件夹；id 冲突时重编号。
+        val folderIdRemap = HashMap<Long, Long>()
+        var nextFolderId = (currentFolders.maxOfOrNull { it.id } ?: 0L) + 1
+        val mergedFolders = currentFolders.toMutableList()
+        var newFolderCount = 0
+        for (f in folders) {
+            val existing = currentFolders.firstOrNull { it.id == f.id }
+            if (existing != null && existing.name.trim() == f.name.trim() && existing.parentId == f.parentId) {
+                folderIdRemap[f.id] = f.id
+            } else if (existing == null) {
+                folderIdRemap[f.id] = f.id
+                mergedFolders += f
+                newFolderCount++
+            } else {
+                val nid = nextFolderId++
+                folderIdRemap[f.id] = nid
+                mergedFolders += f.copy(id = nid)
+                newFolderCount++
+            }
+        }
+        // 2) 新加文件夹的 parentId 按重映射改写（指向备份内被重编号的文件夹时）。
+        val fixedFolders = mergedFolders.map { f ->
+            val p = f.parentId?.let { folderIdRemap[it] ?: it }
+            if (p != f.parentId) f.copy(parentId = p) else f
+        }
+        // 3) 书签按网址去重：已存在跳过；新增的重编号、归属按重映射、收藏排序顺延。
+        var nextId = (currentBookmarks.maxOfOrNull { it.id } ?: 0L) + 1
+        var nextFavOrder = nextFavoriteOrder(currentBookmarks)
+        val mergedBookmarks = currentBookmarks.toMutableList()
+        var newCount = 0
+        for (b in bookmarks) {
+            if (b.url.isBlank() || b.url in existingUrls) continue
+            val folderId = b.folderId?.let { folderIdRemap[it] }?.takeIf { id -> fixedFolders.any { it.id == id } }
+            mergedBookmarks += b.copy(
+                id = nextId++,
+                folderId = folderId,
+                folder = null,
+                favoriteOrder = if (b.isFavorite) nextFavOrder++ else 0,
+            )
+            newCount++
+        }
+        val (cleanBookmarks, cleanFolders) = BookmarkTree.sanitize(
+            BookmarkMigration.normalizeOrders(mergedBookmarks), fixedFolders,
+        )
+        save(cleanBookmarks, cleanFolders)
+        return newCount to newFolderCount
+    }
+
     private fun nextFavoriteOrder(list: List<Bookmark>): Int =
         (list.filter { it.isFavorite }.maxOfOrNull { it.favoriteOrder } ?: -1) + 1
 
@@ -276,6 +328,38 @@ class PrefsHistoryRepository(private val prefs: SharedPreferences) : HistoryRepo
 
     override fun clear() = save(emptyList())
 
+    override fun importMerged(entries: List<HistoryEntry>): Int {
+        val merged = _entries.value.associateBy { it.url }.toMutableMap()
+        var added = 0
+        var changed = false
+        for (e in entries) {
+            if (e.url.isBlank() || !e.url.startsWith("http")) continue
+            val count = e.visitCount.coerceAtLeast(1)
+            val cur = merged[e.url]
+            if (cur == null) {
+                merged[e.url] = e.copy(visitCount = count)
+                added++
+                changed = true
+            } else {
+                val next = if (e.lastVisitedAt >= cur.lastVisitedAt) {
+                    cur.copy(
+                        title = e.title.ifBlank { cur.title },
+                        lastVisitedAt = e.lastVisitedAt,
+                        visitCount = cur.visitCount + count,
+                    )
+                } else {
+                    cur.copy(visitCount = cur.visitCount + count)
+                }
+                if (next != cur) {
+                    merged[e.url] = next
+                    changed = true
+                }
+            }
+        }
+        if (changed) save(merged.values.toList())
+        return added
+    }
+
     private fun save(list: List<HistoryEntry>) {
         val capped = list.take(HistoryRanking.DEFAULT_CAP)
         _entries.value = capped
@@ -313,6 +397,14 @@ class PrefsReadingListRepository(private val prefs: SharedPreferences) : Reading
         save(_items.value.map { if (it.url == url) it.copy(isRead = read) else it })
 
     override fun remove(url: String) = save(_items.value.filter { it.url != url })
+
+    override fun importMerged(items: List<ReadingListItem>): Int {
+        val urls = _items.value.map { it.url }.toSet()
+        val fresh = items.filter { it.url.isNotBlank() && it.url !in urls }
+        if (fresh.isEmpty()) return 0
+        save(fresh + _items.value)
+        return fresh.size
+    }
 
     private fun save(list: List<ReadingListItem>) {
         _items.value = list
