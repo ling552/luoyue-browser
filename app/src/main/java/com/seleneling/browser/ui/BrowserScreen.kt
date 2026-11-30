@@ -1459,6 +1459,10 @@ fun BrowserScreen(
         )
         tab.lastRenderCrashAt = now
         tab.navCover = tab.navCover.onRenderProcessGone()
+        // 0.3.15：渲染进程退出前先保存当前滚动位置与页面状态，否则新 WebView 重载后回到顶部、表单清空。
+        // saveState 读的是浏览器进程侧的前进后退栈，渲染进程已死也不影响；失败时只丢状态，不阻塞恢复。
+        tab.pendingScrollY = view.scrollY
+        runCatching { captureWebState(tab) }
         destroyTabWebView(tab)
         tab.pendingUrl = decision.pendingUrl
         tab.renderCrashUrl = decision.recoveryUrl
@@ -2144,8 +2148,11 @@ fun BrowserScreen(
                                 val at = activeTab()
                                 val v = at.webView
                                 v != null && v.scrollY <= 0 && !v.canScrollVertically(-1) &&
-                                    pageScrollY <= 0 && (hitBridges[at.id]?.touchScrollAtTop != false)
+                                    pageScrollY <= 0 && (hitBridges[at.id]?.atTopForPull() != false)
                             }
+                            // 0.3.15：本次触点的 JS 滚动位置报告是否已到达；未到达时把手区不判断、不取消，等下一帧。
+                            // 没给当前标签建过桥（不应发生）时按旧行为放行，只用根 WebView 的滚动位置判断。
+                            frame.pullReady = { hitBridges[activeTab().id]?.pullVerdictReady() ?: true }
                             val view = tab.webView
                             if (view == null || tab.renderCrashed) {
                                 // 渲染崩溃页：卸下 WebView，避免旧页从半透明层透出

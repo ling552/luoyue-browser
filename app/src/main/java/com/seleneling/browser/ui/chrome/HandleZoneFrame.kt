@@ -15,6 +15,9 @@ import kotlin.math.abs
  *   拖回去则自动取消，不再在滑动中途直接刷新；
  * - 严格检查 [canPull]（须位于根 WebView 及内嵌滚动容器顶部）与系统 touchSlop；
  * - 仅在确定进入下拉刷新锁定后才向 WebView 发送一次 ACTION_CANCEL，绝不半途丢弃事件导致网页误判点击。
+ * 0.3.15：[canPull] 只能用本次触点已收到的 JS 报告（见 HitBridge.atTopForPull），未收到报告时
+ * [pullReady] 为 false，ACTION_MOVE 不判断、不取消，等下一帧——否则内嵌滚动容器里的滑动、
+ * iframe 里的触摸会在 JS 报告到达前就用复位默认值把刷新锁死，松手即误刷新。
  */
 class HandleZoneFrame(context: Context) : FrameLayout(context) {
     /** 把手区（窗口坐标，像素）；null = 当前没有灵动胶囊（展开中 / 非灵动模式）。 */
@@ -22,6 +25,13 @@ class HandleZoneFrame(context: Context) : FrameLayout(context) {
     var onPull: () -> Unit = {}
     /** 起手与松手时询问：网页（含内嵌滚动容器）已滚到顶部才允许下拉刷新。 */
     var canPull: () -> Boolean = { true }
+    /**
+     * 0.3.15：本次触点的 JS 滚动位置报告是否已到达（见 HitBridge.pullVerdictReady）。
+     * 未到达时 ACTION_MOVE 不判断、不取消，只把事件交给网页，等下一帧再算——否则内嵌滚动容器里的滑动、
+     * iframe 里的触摸会在 JS 报告到达前就用复位默认值把刷新锁死，松手即误刷新。
+     * 默认 true，兼容不设此回调的调用方（此时 [canPull] 自己负责）。
+     */
+    var pullReady: () -> Boolean = { true }
     /** 0.3.13：ACTION_DOWN 时的同步顶部检查（不读上一击残留的异步 JS 标志）；默认复用 [canPull]。 */
     var canPullOnDown: (() -> Boolean)? = null
 
@@ -56,7 +66,9 @@ class HandleZoneFrame(context: Context) : FrameLayout(context) {
                 val dx = ev.x - startX
                 val dy = ev.y - startY
                 val dp = resources.displayMetrics.density
-                if (!canPull()) {
+                if (!pullReady()) {
+                    // JS 尚未报告本次触点的滚动位置：不判断、不取消，等下一帧再算；事件照常交给网页
+                } else if (!canPull()) {
                     tracking = false
                     armed = false
                 } else {

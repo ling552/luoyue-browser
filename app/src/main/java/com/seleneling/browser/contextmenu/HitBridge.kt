@@ -74,6 +74,19 @@ class HitBridge {
     @Volatile private var lastReportTouchId: Long = 0L
     /** 0.3.13：最近一次 touchstart 命中元素及其可滚动祖先是否均在顶部（scrollTop <= 0）。 */
     @Volatile var touchScrollAtTop: Boolean = true
+    /**
+     * 0.3.15：[touchScrollAtTop] 是否已收到本次触点的 JS 报告。
+     * [clearReport]（每次按下 / 导航时）把它复位为 false；[reportTouchAtTop] 收到报告后置 true。
+     * 下拉刷新只能用「本次触点已报告且为顶部」的结论（见 [atTopForPull]），不能用复位后的默认值 true，
+     * 否则内嵌滚动容器里的滑动、iframe 里的触摸会在 JS 报告到达前就把刷新锁死（0.3.13 只修了门槛，没修这个竞态）。
+     */
+    @Volatile var touchScrollAtTopFresh: Boolean = false
+
+    /** 下拉刷新用的「顶部」判定：只有本次触点已收到 JS 报告且报告为顶部时才为真；未收到报告时一律为假。 */
+    fun atTopForPull(): Boolean = touchScrollAtTopFresh && touchScrollAtTop
+
+    /** 本次触点的 JS 滚动位置报告是否已到达（下拉刷新在报告到达前不做判断、不取消）。 */
+    fun pullVerdictReady(): Boolean = touchScrollAtTopFresh
     @Volatile private var touchId: Long = 0L
     @Volatile private var downAt: Long = 0L
     @Volatile private var downX: Float = 0f
@@ -85,6 +98,7 @@ class HitBridge {
     @JavascriptInterface
     fun reportTouchAtTop(atTop: Boolean) {
         touchScrollAtTop = atTop
+        touchScrollAtTopFresh = true
     }
 
     /** JS 传入已换算的 view 像素，以及原始 CSS、dpr、scale、visualViewport offset。 */
@@ -163,6 +177,7 @@ class HitBridge {
         lastCoord = null
         lastReportTouchId = 0L
         touchScrollAtTop = true
+        touchScrollAtTopFresh = false
     }
 
     companion object {
