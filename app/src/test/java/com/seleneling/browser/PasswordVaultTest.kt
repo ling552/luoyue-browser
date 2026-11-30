@@ -273,4 +273,32 @@ class PasswordVaultTest {
         lock.onLeave(); t += VaultLock.RELOCK_MS; lock.onReturn()
         assertFalse(lock.unlocked)
     }
+
+    // 0.3.19：填充用——按 origin 取账号，最近使用在前；markUsed 记最近使用并落盘。
+    @Test fun entriesForReturnsOnlyThatOriginMostRecentFirst() {
+        val v = vault()
+        v.save("https://github.com", "https://github.com/login", "alice", "a")
+        v.save("https://example.com", "https://example.com/login", "bob", "b")
+        now += 5_000
+        v.save("https://github.com", "https://github.com/login", "carol", "c")
+        // alice 后用过一次 → 应排在 carol 前面；其它 origin 不混进来。
+        now += 5_000
+        val alice = v.find("https://github.com", "alice")!!
+        v.markUsed(alice.id)
+        assertEquals(listOf("alice", "carol"), v.entriesFor("https://github.com").map { it.username })
+        assertEquals(listOf("bob"), v.entriesFor("https://example.com").map { it.username })
+        assertTrue(v.entriesFor("https://other.com").isEmpty())
+        // 落盘后重载，lastUsedAt 仍在
+        val again = vault(File(tmp.root, "vault/passwords.json"))
+        assertEquals(listOf("alice", "carol"), again.entriesFor("https://github.com").map { it.username })
+        assertEquals(now, again.get(alice.id)!!.lastUsedAt)
+    }
+
+    @Test fun markUsedOnMissingIdIsNoop() {
+        val v = vault()
+        v.save("https://github.com", "https://github.com/login", "alice", "a")
+        v.markUsed("no-such-id")
+        assertEquals(1, v.count)
+        assertNull(v.get(v.entries.value.single().id)!!.lastUsedAt)
+    }
 }

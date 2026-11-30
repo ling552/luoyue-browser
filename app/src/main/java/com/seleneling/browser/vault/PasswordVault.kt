@@ -40,6 +40,19 @@ class PasswordVault(
 
     fun get(id: String): VaultEntry? = _entries.value.firstOrNull { it.id == id }
 
+    /** 0.3.19：该 origin 已保存的账号（填充用），最近使用在前。 */
+    fun entriesFor(origin: String): List<VaultEntry> =
+        _entries.value.filter { it.origin == origin }
+            .sortedWith(compareByDescending<VaultEntry> { it.lastUsedAt ?: 0L }.thenBy { it.username.lowercase() })
+
+    /** 0.3.19：填充成功后记最近使用（供多账号默认项排序）。 */
+    fun markUsed(id: String) = synchronized(lock) {
+        val e = get(id) ?: return
+        val now = clock()
+        if (e.lastUsedAt == now) return
+        commit(_entries.value.map { if (it.id == id) e.copy(lastUsedAt = now) else it }, _never.value)
+    }
+
     fun isNever(origin: String): Boolean = origin in _never.value
 
     /** 登录后是否需要弹保存卡片、弹哪种。 */

@@ -26,20 +26,69 @@ class AndroidImportTarget(context: Context) : ImportTarget {
     override fun applySettings(values: Map<String, TypedSetting>): Int {
         val prefs = app.getSharedPreferences("luoyue_settings", Context.MODE_PRIVATE)
         val e = prefs.edit()
-        values.forEach { (k, v) ->
-            when (v) {
-                is TypedSetting.Bool -> e.putBoolean(k, v.value)
-                is TypedSetting.IntVal -> e.putInt(k, v.value)
-                is TypedSetting.LongVal -> e.putLong(k, v.value)
-                is TypedSetting.FloatVal -> e.putFloat(k, v.value)
-                is TypedSetting.Str -> e.putString(k, v.value)
-                is TypedSetting.StrSet -> e.putStringSet(k, v.value)
-            }
-        }
+        values.forEach { (k, v) -> putTyped(e, k, v) }
         e.apply()
         SettingsStore.get(app).reload()
         return values.size
     }
+
+    /** 按导出时的类型写回一个键（与 [AndroidExportSource.prefsDump] 的 type 字段对应）。 */
+    private fun putTyped(e: android.content.SharedPreferences.Editor, k: String, v: TypedSetting) {
+        when (v) {
+            is TypedSetting.Bool -> e.putBoolean(k, v.value)
+            is TypedSetting.IntVal -> e.putInt(k, v.value)
+            is TypedSetting.LongVal -> e.putLong(k, v.value)
+            is TypedSetting.FloatVal -> e.putFloat(k, v.value)
+            is TypedSetting.Str -> e.putString(k, v.value)
+            is TypedSetting.StrSet -> e.putStringSet(k, v.value)
+        }
+    }
+
+    override fun applyTranslate(values: Map<String, TypedSetting>, memory: ByteArray?): Int {
+        val prefs = app.getSharedPreferences("luoyue_translate_prefs", Context.MODE_PRIVATE)
+        val e = prefs.edit()
+        values.forEach { (k, v) -> putTyped(e, k, v) }
+        e.apply()
+        if (memory != null) {
+            runCatching { File(app.filesDir, "luoyue_translate_memory.json").writeBytes(memory) }
+        }
+        com.seleneling.browser.translate.TranslateStore.get(app).reload()
+        com.seleneling.browser.translate.TranslateMemoryCache.get(app).reload()
+        return values.size + if (memory != null) 1 else 0
+    }
+
+    override fun applyCookies(cookies: List<ImportedCookie>): Int {
+        val cm = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull() ?: return 0
+        var n = 0
+        for (c in cookies) {
+            // CookieManager.setCookie/flush 会自行封送到 WebView 的 Cookie 线程，
+            // 导入线程直接调用即可（不需要切回主线程再等它）。
+            runCatching { cm.setCookie("https://${c.host}", c.cookie) }.onSuccess { n++ }
+        }
+        runCatching { cm.flush() }
+        return n
+    }
+
+    override fun applyAdblock(values: Map<String, TypedSetting>, files: Map<String, ByteArray>): Int {
+        val prefs = app.getSharedPreferences("luoyue_adblock", Context.MODE_PRIVATE)
+        val e = prefs.edit()
+        values.forEach { (k, v) -> putTyped(e, k, v) }
+        e.apply()
+        val dir = File(app.filesDir, "adblock").apply { mkdirs() }
+        var written = 0
+        files.forEach { (name, bytes) ->
+            // 只收扁平文件名（<id>.txt / <id>.meta），防路径穿越；同 id 覆盖即更新该订阅的规则。
+            val safe = name.substringAfterLast('/').takeIf {
+                it.isNotBlank() && !it.contains("..") && (it.endsWith(".txt") || it.endsWith(".meta"))
+            } ?: return@forEach
+            runCatching { File(dir, safe).writeBytes(bytes) }.onSuccess { written++ }
+        }
+        com.seleneling.browser.privacy.adblock.AdblockEngine.get(app).reload()
+        return values.size + written
+    }
+
+    override fun applyDownloads(rawJson: String): Int =
+        com.seleneling.browser.download.PrefsDownloadStore.get(app).importJson(rawJson)
 
     override fun applyWallpaper(images: Map<String, ByteArray>, currentId: String?, currentImage: String?): Int {
         val dir = File(app.filesDir, "wallpapers").apply { mkdirs() }

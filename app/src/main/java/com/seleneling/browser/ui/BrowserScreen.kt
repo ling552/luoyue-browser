@@ -372,6 +372,8 @@ fun BrowserScreen(
     var captureGen by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val vaultLazy = remember { lazy { com.seleneling.browser.vault.PasswordVault.get(context) } }
     var savePrompt by remember { mutableStateOf<Pair<com.seleneling.browser.vault.CapturedLogin, com.seleneling.browser.ui.vault.SavePromptUi>?>(null) }
+    /** 0.3.19：已保存账号的填充提示（底部账号条），与保存卡片互斥。 */
+    var fillOffer by remember { mutableStateOf<List<com.seleneling.browser.vault.VaultEntry>?>(null) }
     var pageScrollY by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val islandPageSnap = remember { mutableStateOf(com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap()) }
     val islandExpandAnim = remember { androidx.compose.animation.core.Animatable(1f) }
@@ -929,6 +931,51 @@ fun BrowserScreen(
         savePrompt = c to com.seleneling.browser.ui.vault.SavePromptUi(c.host, c.pageUrl, c.username, c.password, update)
     }
 
+    /**
+     * 0.3.19：当前页有已保存账号时，显示底部账号条（与保存卡片互斥）。
+     * 门控复用 askSavePasswords（关掉保存询问即关掉填充提示）；隐身永不显示。
+     */
+    fun refreshFillOffer(t: BrowserTab) {
+        if (t.id != activeId) return
+        if (isIncognito || !settingsStore.current.askSavePasswords) { fillOffer = null; return }
+        val vault = runCatching { vaultLazy.value }.getOrNull() ?: run { fillOffer = null; return }
+        val url = loginCapture?.currentUrl(t.id) ?: t.url
+        fillOffer = com.seleneling.browser.vault.LoginFill.offerFor(url, isIncognito, vault).ifEmpty { null }
+    }
+
+    /**
+     * 0.3.19：点底部账号条 → 验证后自动填充。
+     * 30 秒内刚验证过免验证（复用 [VaultSession.lock.revealAllowed]）；否则弹系统
+     * 指纹 / 锁屏验证（指纹开关开则指纹 + 锁屏兜底）。验证通过才解密、注入、记最近使用。
+     */
+    fun fillWith(entry: com.seleneling.browser.vault.VaultEntry) {
+        val t = activeTab()
+        val view = t.webView ?: return
+        val vault = runCatching { vaultLazy.value }.getOrNull() ?: return
+        fun doFill() {
+            val ok = runCatching {
+                com.seleneling.browser.vault.LoginFill.fill(vault, entry) { script ->
+                    view.evaluateJavascript(script, null)
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                fillOffer = null
+                toast(context, "已填充账号密码")
+            } else {
+                toast(context, "填充失败")
+            }
+        }
+        if (com.seleneling.browser.ui.vault.VaultSession.lock.revealAllowed()) { doFill(); return }
+        val act = context.findFragmentActivity() ?: return
+        com.seleneling.browser.vault.VaultAuthenticator.authenticate(
+            act, "填充账号密码", entry.host, settingsStore.current.vaultFingerprint,
+        ) { ok ->
+            if (!ok) return@authenticate
+            com.seleneling.browser.ui.vault.VaultSession.lock.onVerified()
+            doFill()
+        }
+    }
+
     fun injectWebRtc(view: WebView) {
         if (com.seleneling.browser.script.ScriptRuntime.documentStartScriptSupported()) {
             runCatching {
@@ -985,6 +1032,7 @@ fun BrowserScreen(
                 onNavigation = { v ->
                     syncNavigation(t, v)
                     loginCapture?.onNavigated(t.id, v.url)?.let { offerSave(t, it) }
+                    refreshFillOffer(t)
                 },
                 onPageStart = { url ->
                     t.adblockBlockedCount = 0
@@ -1000,6 +1048,7 @@ fun BrowserScreen(
                         }
                     }
                     if (savePrompt?.first?.tabId == t.id) savePrompt = null
+                    if (t.id == activeId) fillOffer = null
                     if (t.id == activeId) {
                         collapser.reset()
                         if (showFind) closeFind()
@@ -1043,6 +1092,7 @@ fun BrowserScreen(
                         sampleIsland(force = true)
                     }, 300)
                     persistTabs()
+                    refreshFillOffer(t)
                 },
                 onDownload = { t.navCover = t.navCover.abort(); handleDownload(it.copy(isIncognito = isIncognito)) },
                 onScrollSettled = {
@@ -1216,6 +1266,7 @@ fun BrowserScreen(
             if (showFind) closeFind()
             savePrompt = null
             activeId = t.id
+            refreshFillOffer(t)
             t.webView?.let { TabSleepPolicy.wake(it) }
             webSnapshot = null
         }
@@ -1257,6 +1308,7 @@ fun BrowserScreen(
         captureWebState(t)
         loginCapture?.drop(t.id)
         if (savePrompt?.first?.tabId == t.id) savePrompt = null
+        if (t.id == activeId) fillOffer = null
         t.navCover = t.navCover.onLeaveTab()
         val index = tabs.indexOfFirst { it.id == t.id }
         if (index < 0) return
@@ -2949,6 +3001,21 @@ fun BrowserScreen(
                             savePrompt = null
                         },
                         onRevealedChange = { saveRevealed = it },
+                    )
+                }
+            }
+            // 0.3.19：已保存账号的底部账号条（与保存卡片 / 恢复卡片同一位置，互斥）。
+            val fillEntries = fillOffer
+            val showFill = fillEntries != null && fillEntries.isNotEmpty() && !showSave && pendingRestore == null && route == null && !showOverview && !isIncognito
+            if (showFill && fillEntries != null) {
+                val first = fillEntries.first()
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = com.seleneling.browser.ui.components.floatingBottomInset())) {
+                    com.seleneling.browser.ui.vault.FillAccountBar(
+                        host = first.host,
+                        url = first.url,
+                        entries = fillEntries,
+                        onFill = { entry -> fillWith(entry) },
+                        onDismiss = { fillOffer = null },
                     )
                 }
             }

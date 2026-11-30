@@ -7,6 +7,7 @@ import com.seleneling.browser.data.PrefsBookmarkRepository
 import com.seleneling.browser.data.PrefsHistoryRepository
 import com.seleneling.browser.data.PrefsReadingListRepository
 import com.seleneling.browser.data.ReadingListItem
+import com.seleneling.browser.download.PrefsDownloadStore
 import com.seleneling.browser.export.AndroidImportTarget
 import com.seleneling.browser.export.BackupFormat
 import com.seleneling.browser.export.DataExporter
@@ -15,18 +16,27 @@ import com.seleneling.browser.export.ExportCategory
 import com.seleneling.browser.export.ExportSource
 import com.seleneling.browser.export.ImportFailure
 import com.seleneling.browser.export.ImportTarget
+import com.seleneling.browser.export.ImportedCookie
 import com.seleneling.browser.export.ImportedScript
 import com.seleneling.browser.export.TypedSetting
 import com.seleneling.browser.export.VaultExportCrypto
+import com.seleneling.browser.privacy.adblock.AdblockEngine
+import com.seleneling.browser.privacy.adblock.AdblockStore
+import com.seleneling.browser.privacy.adblock.RequestType
 import com.seleneling.browser.script.InstalledScript
 import com.seleneling.browser.script.RunAt
 import com.seleneling.browser.script.ScriptIndex
 import com.seleneling.browser.script.UserScriptMeta
 import com.seleneling.browser.script.UserScriptStore
 import com.seleneling.browser.settings.SettingsStore
+import com.seleneling.browser.translate.TranslateKeyStore
+import com.seleneling.browser.translate.TranslateMemoryCache
+import com.seleneling.browser.translate.TranslateStore
+import com.seleneling.browser.translate.TranslateTargetLang
 import com.seleneling.browser.vault.AesGcmVaultCipher
 import com.seleneling.browser.vault.ExportedCredential
 import com.seleneling.browser.vault.PasswordVault
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -95,6 +105,28 @@ class DataImportTest {
                 "sources/script-1.user.js" to "// test script".toByteArray(),
             )
             ExportCategory.VAULT -> emptyMap()
+            ExportCategory.TRANSLATE -> mapOf(
+                "translate.json" to """{"kind":"translate","schemaVersion":1,"values":{
+                "display_mode":{"type":"string","value":"TRANSLATED_ONLY"},
+                "target_lang":{"type":"string","value":"EN"},
+                "active_engine":{"type":"string","value":"ai_custom"},
+                "custom_providers":{"type":"string","value":"[{\"id\":\"ai_custom\",\"name\":\"我的供应商\",\"baseUrl\":\"https://api.example.com/v1\",\"model\":\"m1\",\"protocol\":\"OPENAI_COMPAT\"}]"}}}""".trimIndent().toByteArray(),
+                "memory.json" to """{"example.com|ZH_CN":{"hello":"你好"}}""".toByteArray(),
+            )
+            ExportCategory.COOKIES -> mapOf("cookies.json" to """{"kind":"cookies","schemaVersion":1,"cookies":[
+            {"host":"example.com","items":["session=abc123","theme=dark"]},
+            {"host":"github.com","items":["user_session=xyz"]}]}""".trimIndent().toByteArray())
+            ExportCategory.ADBLOCK -> mapOf(
+                "adblock.json" to """{"kind":"adblock","schemaVersion":1,"values":{
+                "enabled":{"type":"boolean","value":true},
+                "user_rules":{"type":"string","value":"||example.com^"},
+                "subscriptions":{"type":"string","value":"easylist\thttps://easylist.to/easylist/easylist.txt\tEasyList\t1\t1"}}}""".trimIndent().toByteArray(),
+                "rules/easylist.txt" to "||ads.example.com^\n".toByteArray(),
+                "rules/easylist.meta" to "1234567890\n\n\n5\n\nEasyList\n".toByteArray(),
+            )
+            ExportCategory.DOWNLOADS -> mapOf("downloads.json" to """{"kind":"downloads","schemaVersion":1,"items":[
+            {"id":"d1","url":"https://example.com/a.zip","fileName":"a.zip","downloaded":100,"status":"COMPLETED","incognito":false,"keep":false,"created":1000},
+            {"id":"d2","url":"https://example.com/b.zip","fileName":"b.zip","downloaded":0,"status":"FAILED","incognito":true,"keep":false,"created":2000}]}""".trimIndent().toByteArray())
         }
         override fun vaultCredentials(): List<ExportedCredential> =
             listOf(ExportedCredential("https://github.com", "https://github.com/login", "ling55", secret, 1, 2))
@@ -109,6 +141,10 @@ class DataImportTest {
         var reading: List<ReadingListItem>? = null
         var scripts: List<ImportedScript>? = null
         var vault: List<ExportedCredential>? = null
+        var translate: Pair<Map<String, TypedSetting>, ByteArray?>? = null
+        var cookies: List<com.seleneling.browser.export.ImportedCookie>? = null
+        var adblock: Pair<Map<String, TypedSetting>, Map<String, ByteArray>>? = null
+        var downloadsRaw: String? = null
         override fun applySettings(values: Map<String, TypedSetting>): Int { settings = values; return values.size }
         override fun applyWallpaper(images: Map<String, ByteArray>, currentId: String?, currentImage: String?): Int {
             wallpaper = Triple(images, currentId, currentImage); return images.size
@@ -120,6 +156,18 @@ class DataImportTest {
         override fun applyReadingList(items: List<ReadingListItem>): Int { reading = items; return items.size }
         override fun applyScripts(scripts: List<ImportedScript>): Int { this.scripts = scripts; return scripts.size }
         override fun applyVault(credentials: List<ExportedCredential>): Int { vault = credentials; return credentials.size }
+        override fun applyTranslate(values: Map<String, TypedSetting>, memory: ByteArray?): Int {
+            translate = values to memory; return values.size + if (memory != null) 1 else 0
+        }
+        override fun applyCookies(cookies: List<com.seleneling.browser.export.ImportedCookie>): Int {
+            this.cookies = cookies; return cookies.size
+        }
+        override fun applyAdblock(values: Map<String, TypedSetting>, files: Map<String, ByteArray>): Int {
+            adblock = values to files; return values.size + files.size
+        }
+        override fun applyDownloads(rawJson: String): Int {
+            downloadsRaw = rawJson; return org.json.JSONArray(rawJson).length()
+        }
     }
 
     private fun exportAll(): ByteArray {
@@ -150,7 +198,7 @@ class DataImportTest {
         val target = RecordingTarget()
         val importer = DataImporter(target)
         val preview = importer.inspect(bytes)
-        assertEquals(6, preview.categories.size)
+        assertEquals(10, preview.categories.size)
         assertTrue(preview.hasVault)
         assertEquals(1, preview.vaultCount)
         assertEquals("0.3.15", preview.appVersionName)
@@ -161,9 +209,13 @@ class DataImportTest {
         assertEquals(3, byCat[ExportCategory.BOOKMARKS])
         assertEquals(1, byCat[ExportCategory.SCRIPTS])
         assertEquals(1, byCat[ExportCategory.VAULT])
+        assertEquals(5, byCat[ExportCategory.TRANSLATE])
+        assertEquals(3, byCat[ExportCategory.COOKIES])
+        assertEquals(5, byCat[ExportCategory.ADBLOCK])
+        assertEquals(1, byCat[ExportCategory.DOWNLOADS])
 
         val result = importer.import(bytes, ExportCategory.entries.toSet(), backupPassword.toCharArray())
-        assertEquals(6, result.perCategory.size)
+        assertEquals(10, result.perCategory.size)
         assertEquals(0, result.vaultSkipped)
         val settings = target.settings!!
         assertEquals(TypedSetting.Str("DARK"), settings["themeMode"])
@@ -188,6 +240,25 @@ class DataImportTest {
         assertEquals("// test script", String(importedScript.source))
         assertEquals("ling55", target.vault!!.single().username)
         assertEquals(secret, target.vault!!.single().password)
+        val (trValues, trMemory) = target.translate!!
+        assertEquals(TypedSetting.Str("TRANSLATED_ONLY"), trValues["display_mode"])
+        assertEquals(TypedSetting.Str("EN"), trValues["target_lang"])
+        assertEquals(TypedSetting.Str("ai_custom"), trValues["active_engine"])
+        assertTrue(trValues["custom_providers"].toString().contains("ai_custom"))
+        assertEquals("""{"example.com|ZH_CN":{"hello":"你好"}}""", String(trMemory!!))
+        assertEquals(
+            listOf("example.com" to "session=abc123", "example.com" to "theme=dark", "github.com" to "user_session=xyz"),
+            target.cookies!!.map { it.host to it.cookie },
+        )
+        val (abValues, abFiles) = target.adblock!!
+        assertEquals(TypedSetting.Bool(true), abValues["enabled"])
+        assertEquals(TypedSetting.Str("||example.com^"), abValues["user_rules"])
+        assertEquals("||ads.example.com^\n", String(abFiles.getValue("easylist.txt")))
+        assertEquals("1234567890\n\n\n5\n\nEasyList\n", String(abFiles.getValue("easylist.meta")))
+        // 下载记录里未保留的隐身记录（d2）不导入，只剩 d1。
+        val dl = org.json.JSONArray(target.downloadsRaw!!)
+        assertEquals(1, dl.length())
+        assertEquals("d1", dl.getJSONObject(0).getString("id"))
     }
 
     @Test fun wrongPasswordFailsAndDoesNotTouchVault() {
@@ -380,5 +451,135 @@ class DataImportTest {
         } finally {
             PasswordVault.setInstanceForTest(null)
         }
+    }
+
+    // —— 0.3.19：导出补齐的新分类 ——
+
+    @Test fun oldBackupWithoutNewCategoriesImportsFine() {
+        // 旧版备份（只有 6 个分类）仍能正常导入，新分类只是没有。
+        val files = unzip(exportAll()).toMutableMap()
+        val newPrefixes = listOf("translate/", "cookies/", "adblock/", "downloads/")
+        files.keys.filter { p -> newPrefixes.any { p.startsWith(it) } }.forEach { files.remove(it) }
+        val manifest = JSONObject(String(files.getValue("manifest.json")))
+        manifest.put("categories", JSONArray(listOf("settings", "wallpaper", "history", "bookmarks", "vault", "scripts")))
+        val listed = JSONArray()
+        val arr = manifest.getJSONArray("files")
+        for (i in 0 until arr.length()) {
+            val f = arr.getJSONObject(i)
+            if (newPrefixes.any { f.getString("path").startsWith(it) }) continue
+            listed.put(f)
+        }
+        manifest.put("files", listed)
+        files["manifest.json"] = manifest.toString(2).toByteArray(Charsets.UTF_8)
+        val bytes = rezip(files)
+        val target = RecordingTarget()
+        val importer = DataImporter(target)
+        val preview = importer.inspect(bytes)
+        assertEquals(6, preview.categories.size)
+        assertFalse(preview.categories.any { it.category == ExportCategory.TRANSLATE })
+        val result = importer.import(bytes, ExportCategory.entries.toSet(), backupPassword.toCharArray())
+        assertEquals(6, result.perCategory.size)
+        assertNull(target.translate)
+        assertNull(target.cookies)
+        assertNull(target.adblock)
+        assertNull(target.downloadsRaw)
+        assertNotNull(target.history)
+    }
+
+    @Test fun translateReloadPicksUpImportedValues() {
+        val prefs = app().getSharedPreferences("luoyue_translate_test", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        val keyPrefs = app().getSharedPreferences("luoyue_translate_keys_test", android.content.Context.MODE_PRIVATE)
+        keyPrefs.edit().clear().apply()
+        val store = TranslateStore(prefs, TranslateKeyStore(keyPrefs))
+        assertEquals("BILINGUAL", store.current.displayMode.name)
+        // 模拟导入写盘：直接改 prefs，再 reload。
+        prefs.edit().putString("display_mode", "TRANSLATED_ONLY").putString("target_lang", "EN").apply()
+        store.reload()
+        assertEquals("TRANSLATED_ONLY", store.current.displayMode.name)
+        assertEquals("EN", store.current.targetLang.name)
+    }
+
+    @Test fun translateCustomProviderWithoutKeyImportsWithoutCrash() {
+        val prefs = app().getSharedPreferences("luoyue_translate_test2", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        val keyPrefs = app().getSharedPreferences("luoyue_translate_keys_test2", android.content.Context.MODE_PRIVATE)
+        keyPrefs.edit().clear().apply()
+        val store = TranslateStore(prefs, TranslateKeyStore(keyPrefs))
+        // 模拟导入：自定义供应商 + 设为当前引擎，但 Key 没导进来。
+        prefs.edit()
+            .putString("custom_providers", """[{"id":"ai_custom","name":"我的供应商","baseUrl":"https://api.example.com/v1","model":"m1","protocol":"OPENAI_COMPAT"}]""")
+            .putString("active_engine", "ai_custom")
+            .apply()
+        store.reload()
+        // 不崩：当前引擎回退到免费引擎，自定义供应商仍在列表里，并能报出缺 Key。
+        assertEquals("free_google", store.current.activeEngineId)
+        assertEquals(1, store.current.providers.count { it.isCustom })
+        assertEquals(listOf("我的供应商"), store.missingKeyProviderNames())
+    }
+
+    @Test fun translateMemoryReloadPicksUpImportedFile() {
+        val file = File(tmp.root, "memory.json")
+        val cache = TranslateMemoryCache(file)
+        cache.putAll("example.com", TranslateTargetLang.ZH_CN, listOf("hello" to "你好"))
+        assertEquals(mapOf(0 to "你好"), cache.lookup("example.com", TranslateTargetLang.ZH_CN, listOf("hello")))
+        // 模拟导入：直接换掉磁盘文件，再 reload。
+        file.writeText("""{"other.com|ZH_CN":{"bye":"再见"}}""", Charsets.UTF_8)
+        cache.reload()
+        assertEquals(emptyMap<Int, String>(), cache.lookup("example.com", TranslateTargetLang.ZH_CN, listOf("hello")))
+        assertEquals(mapOf(0 to "再见"), cache.lookup("other.com", TranslateTargetLang.ZH_CN, listOf("bye")))
+    }
+
+    @Test fun adblockReloadPicksUpImportedRules() {
+        val a = app()
+        a.getSharedPreferences("luoyue_adblock", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+        val engine = AdblockEngine(AdblockStore(a))
+        assertFalse(engine.shouldBlock("https://ads.example.com/x.js", "https://example.com", RequestType.SCRIPT).blocked)
+        // 模拟导入写盘：写一条用户规则，再 reload。
+        a.getSharedPreferences("luoyue_adblock", android.content.Context.MODE_PRIVATE).edit()
+            .putString("user_rules", "||ads.example.com^").apply()
+        engine.reload()
+        assertTrue(engine.shouldBlock("https://ads.example.com/x.js", "https://example.com", RequestType.SCRIPT).blocked)
+        assertFalse("其它域名不受影响", engine.shouldBlock("https://other.example.com/x.js", "https://example.com", RequestType.SCRIPT).blocked)
+    }
+
+    @Test fun downloadImportJsonReloadsStore() {
+        val prefs = app().getSharedPreferences("luoyue_downloads_test", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        val store = PrefsDownloadStore(prefs)
+        assertEquals(0, store.all().size)
+        val n = store.importJson("""[{"id":"d1","url":"https://example.com/a.zip","fileName":"a.zip","downloaded":100,"status":"COMPLETED","incognito":false,"keep":false,"created":1000},{"id":"d2","url":"https://example.com/b.zip","fileName":"b.zip","downloaded":0,"status":"FAILED","incognito":true,"keep":false,"created":2000}]""")
+        // 未保留的隐身记录（d2）不导入，只剩 d1。
+        assertEquals(1, n)
+        assertEquals(1, store.all().size)
+        assertEquals("d1", store.all().single().id)
+        // 外部改盘后 reload 也能重读。
+        prefs.edit().putString("downloads_json", "[]").apply()
+        store.reload()
+        assertEquals(0, store.all().size)
+    }
+
+    @Test fun downloadExportJsonDropsIncognito() {
+        val prefs = app().getSharedPreferences("luoyue_downloads_test2", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        val store = PrefsDownloadStore(prefs)
+        store.importJson("""[{"id":"d1","url":"https://example.com/a.zip","fileName":"a.zip","downloaded":100,"status":"COMPLETED","incognito":false,"keep":false,"created":1000},{"id":"d2","url":"https://example.com/b.zip","fileName":"b.zip","downloaded":0,"status":"FAILED","incognito":true,"keep":true,"created":2000},{"id":"d3","url":"https://example.com/c.zip","fileName":"c.zip","downloaded":0,"status":"FAILED","incognito":true,"keep":false,"created":3000}]""")
+        // d1（普通）与 d2（隐身但用户选择了保留）导出；d3（隐身未保留）不导出。
+        val exported = JSONArray(store.exportJson())
+        assertEquals(listOf("d1", "d2"), (0 until exported.length()).map { exported.getJSONObject(it).getString("id") })
+    }
+
+    @Test fun cookieImportCallsSetCookieAndFlush() {
+        val target = AndroidImportTarget(app())
+        val n = target.applyCookies(
+            listOf(
+                ImportedCookie("example.com", "session=abc123"),
+                ImportedCookie("example.com", "theme=dark"),
+            ),
+        )
+        assertEquals(2, n)
+        val got = android.webkit.CookieManager.getInstance().getCookie("https://example.com") ?: ""
+        assertTrue(got.contains("session=abc123"))
+        assertTrue(got.contains("theme=dark"))
     }
 }

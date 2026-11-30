@@ -9,7 +9,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -42,6 +44,7 @@ private class FakeLoginCaptureHost : LoginCaptureHost {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class LoginCaptureTest {
+    @get:Rule val tmp = TemporaryFolder()
     private var now = 1_000L
     private val coord = LoginCaptureCoordinator { now }
     private val host = FakeLoginCaptureHost()
@@ -203,5 +206,78 @@ class LoginCaptureTest {
         assertEquals("after", got!!.username)
         assertEquals("back", got.password)
         assertEquals("https://example.com", got.origin)
+    }
+
+    // ---------- 0.3.19：自动填充（LoginFill） ----------
+
+    @Test fun fillScriptEscapesCredentials() {
+        // 含引号、反斜杠、换行、</script> 的凭证必须 JSON 转义进脚本，不得打断字符串字面量。
+        val user = "a\"b\\c\nd"
+        val pw = "p</script>\"'\\"
+        val script = com.seleneling.browser.vault.LoginFill.buildScript(user, pw)
+        assertTrue(script.contains(org.json.JSONObject.quote(user)))
+        assertTrue(script.contains(org.json.JSONObject.quote(pw)))
+        // 原始凭证不得原样出现在脚本里（引号/反斜杠/换行都已转义）。
+        assertFalse(script.contains(user))
+        assertFalse(script.contains(pw))
+    }
+
+    @Test fun fillScriptSelectsFieldsAndOnlyFills() {
+        val script = com.seleneling.browser.vault.LoginFill.buildScript("u", "p")
+        // 找账号框：优先 autocomplete=username/email，其次密码框前最近的可见文本框。
+        assertTrue(script.contains("autocomplete"))
+        assertTrue(script.contains("username"))
+        assertTrue(script.contains("input[type=password]"))
+        // 原生 setter + input/change 事件（React/Vue 才能感知），再 focus 密码框。
+        assertTrue(script.contains("Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set"))
+        assertTrue(script.contains("new Event('input'"))
+        assertTrue(script.contains("new Event('change'"))
+        assertTrue(script.contains("pw.focus()"))
+        // 只填不提交：脚本里没有任何提交动作。
+        assertFalse(script.contains(".submit("))
+        assertFalse(script.contains("requestSubmit"))
+        // 只在 https 主框架执行。
+        assertTrue(script.contains("location.protocol !== 'https:'"))
+        assertTrue(script.contains("window.top !== window"))
+    }
+
+    @Test fun fillOfferOnlyHttpsNonIncognitoWithSavedAccounts() {
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val file = java.io.File(tmp.root, "vault/passwords.json")
+        val v = com.seleneling.browser.vault.PasswordVault(
+            file, com.seleneling.browser.vault.AesGcmVaultCipher { key },
+        ) { 1_795_852_800_000L }
+        v.save("https://github.com", "https://github.com/login", "ling55", "s3cret")
+        val fill = com.seleneling.browser.vault.LoginFill
+        assertEquals(listOf("ling55"), fill.offerFor("https://github.com/login", false, v).map { it.username })
+        assertTrue(fill.offerFor("https://other.com/", false, v).isEmpty())
+        assertTrue(fill.offerFor("http://github.com/login", false, v).isEmpty())
+        assertTrue(fill.offerFor("https://github.com/login", true, v).isEmpty())
+        assertTrue(fill.offerFor(null, false, v).isEmpty())
+    }
+
+    @Test fun fillRevealsEvaluatesAndMarksUsed() {
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var now = 1_795_852_800_000L
+        val file = java.io.File(tmp.root, "vault/passwords.json")
+        val v = com.seleneling.browser.vault.PasswordVault(
+            file, com.seleneling.browser.vault.AesGcmVaultCipher { key },
+        ) { now }
+        val e = v.save("https://github.com", "https://github.com/login", "ling55", "s3cret-PW!")
+        assertNull(v.get(e.id)!!.lastUsedAt)
+        val scripts = mutableListOf<String>()
+        now += 60_000
+        assertTrue(com.seleneling.browser.vault.LoginFill.fill(v, e) { scripts += it })
+        assertEquals(1, scripts.size)
+        assertTrue(scripts.single().contains(org.json.JSONObject.quote("ling55")))
+        assertTrue(scripts.single().contains(org.json.JSONObject.quote("s3cret-PW!")))
+        assertEquals(now, v.get(e.id)!!.lastUsedAt)
+        // 不存在的条目不注入、不崩
+        val ghost = com.seleneling.browser.vault.VaultEntry(
+            "nope", "https://github.com", "github.com", "https://github.com/login", "x",
+            ByteArray(0), 0L, 0L,
+        )
+        assertFalse(com.seleneling.browser.vault.LoginFill.fill(v, ghost) { scripts += it })
+        assertEquals(1, scripts.size)
     }
 }

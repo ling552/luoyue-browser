@@ -16,7 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** 设计稿 45 的六项，顺序即界面顺序。[dir] 是压缩包里的目录名（导入时按它识别）。 */
+/** 设计稿 45 的十项，顺序即界面顺序。[dir] 是压缩包里的目录名（导入时按它识别）。 */
 enum class ExportCategory(val id: String, val title: String, val dir: String) {
     SETTINGS("settings", "设置配置", "settings"),
     WALLPAPER("wallpaper", "背景壁纸", "wallpaper"),
@@ -24,6 +24,10 @@ enum class ExportCategory(val id: String, val title: String, val dir: String) {
     BOOKMARKS("bookmarks", "收藏与书签", "bookmarks"),
     VAULT("vault", "密码保险箱", "vault"),
     SCRIPTS("scripts", "脚本", "scripts"),
+    TRANSLATE("translate", "翻译配置", "translate"),
+    COOKIES("cookies", "网页 Cookie", "cookies"),
+    ADBLOCK("adblock", "广告拦截", "adblock"),
+    DOWNLOADS("downloads", "下载记录", "downloads"),
 }
 
 /**
@@ -31,8 +35,12 @@ enum class ExportCategory(val id: String, val title: String, val dir: String) {
  * 压缩包内容：
  * - manifest.json：格式名、schemaVersion、应用版本、导出时间、所选类别、每个文件的大小与 SHA-256、保险箱加密参数
  * - settings/settings.json · wallpaper/wallpaper.json + wallpaper/images/ · history/history.json ·
- *   bookmarks/bookmarks.json · scripts/scripts.json + scripts/sources/<id>.user.js
+ *   bookmarks/bookmarks.json · scripts/scripts.json + scripts/sources/<id>.user.js ·
+ *   translate/translate.json + translate/memory.json · cookies/cookies.json ·
+ *   adblock/adblock.json + adblock/rules/<id>.txt/.meta · downloads/downloads.json
  * - vault/vault.enc：仅勾选保险箱时存在。
+ * - 不导出的：翻译 API Key、隐身数据（含未保留的隐身下载记录）、标签页、脚本 GM_setValue、
+ *   localStorage/IndexedDB、Cookie 里的 HttpOnly（导出的 Cookie 导入后变为会话 Cookie）。
  */
 object BackupFormat {
     const val FORMAT = "luoyue-backup"

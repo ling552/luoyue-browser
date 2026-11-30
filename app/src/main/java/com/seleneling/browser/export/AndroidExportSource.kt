@@ -43,6 +43,10 @@ class AndroidExportSource(context: Context) : ExportSource {
         }
         ExportCategory.SCRIPTS -> scripts()
         ExportCategory.VAULT -> emptyMap()
+        ExportCategory.TRANSLATE -> translate()
+        ExportCategory.COOKIES -> cookies()
+        ExportCategory.ADBLOCK -> adblock()
+        ExportCategory.DOWNLOADS -> downloads()
     }
 
     override fun vaultCredentials(): List<ExportedCredential> = vaultExport().credentials
@@ -99,6 +103,69 @@ class AndroidExportSource(context: Context) : ExportSource {
             if (f.isFile) out["sources/$id.user.js"] = f.readBytes()
         }
         return out
+    }
+
+    /** 翻译配置：luoyue_translate_prefs 全量 + 翻译记忆文件。API Key 不导出（见 TranslateKeyStore）。 */
+    private fun translate(): Map<String, ByteArray> {
+        val out = linkedMapOf("translate.json" to doc("translate", prefsDump(prefs("luoyue_translate_prefs"))))
+        val mem = File(app.filesDir, "luoyue_translate_memory.json")
+        if (mem.isFile) runCatching { out["memory.json"] = mem.readBytes() }
+        return out
+    }
+
+    /**
+     * 网页 Cookie：按 host 分组，存 name=value 串。
+     * 域名只能从历史/书签里已知的网址取；HttpOnly 的 Cookie 看不到，导出的 Cookie 导入后变为会话 Cookie。
+     * 只用 https://host 取（能拿到 Secure 与非 Secure 的 Cookie）；取不到 CookieManager 时返回空。
+     */
+    private fun cookies(): Map<String, ByteArray> {
+        val grouped = JSONArray()
+        val cm = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
+        if (cm != null) {
+            for (host in cookieHosts()) {
+                val raw = runCatching { cm.getCookie("https://$host") }.getOrNull()?.takeIf { it.isNotBlank() } ?: continue
+                val items = JSONArray()
+                raw.split("; ").map { it.trim() }.filter { it.isNotEmpty() }.forEach { items.put(it) }
+                if (items.length() > 0) grouped.put(JSONObject().put("host", host).put("items", items))
+            }
+        }
+        return mapOf("cookies.json" to doc("cookies", JSONObject().put("cookies", grouped)))
+    }
+
+    /** Cookie 导出用的域名：历史 + 书签里出现过的 host（去重、保持出现顺序）。 */
+    private fun cookieHosts(): LinkedHashSet<String> {
+        val p = prefs("luoyue_data")
+        val hosts = LinkedHashSet<String>()
+        for (key in listOf("history_json", "bookmarks_json")) {
+            val arr = rawArray(p, key)
+            for (i in 0 until arr.length()) {
+                val url = arr.optJSONObject(i)?.optString("url") ?: continue
+                cookieHostOf(url)?.let { hosts += it }
+            }
+        }
+        return hosts
+    }
+
+    private fun cookieHostOf(url: String): String? = runCatching {
+        java.net.URI(url).host?.lowercase()?.trimEnd('.')
+    }.getOrNull()?.takeIf { !it.isNullOrBlank() }
+
+    /** 广告拦截：luoyue_adblock 全量 + filesDir/adblock 下的规则文件（<id>.txt/.meta）。 */
+    private fun adblock(): Map<String, ByteArray> {
+        val out = linkedMapOf("adblock.json" to doc("adblock", prefsDump(prefs("luoyue_adblock"))))
+        val dir = File(app.filesDir, "adblock")
+        dir.listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".txt") || it.name.endsWith(".meta")) }
+            ?.sortedBy { it.name }
+            ?.forEach { out["rules/${it.name}"] = it.readBytes() }
+        return out
+    }
+
+    /** 下载记录：只导记录 JSON，不导文件本身；未保留的隐身记录不导出。 */
+    private fun downloads(): Map<String, ByteArray> {
+        val json = com.seleneling.browser.download.PrefsDownloadStore.get(app).exportJson()
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: JSONArray()
+        return mapOf("downloads.json" to doc("downloads", JSONObject().put("items", arr)))
     }
 
     private fun rawArray(p: SharedPreferences, key: String): JSONArray =

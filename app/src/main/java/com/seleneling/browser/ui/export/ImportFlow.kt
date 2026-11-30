@@ -19,6 +19,7 @@ import com.seleneling.browser.export.DataImporter
 import com.seleneling.browser.export.ExportCategory
 import com.seleneling.browser.export.ImportFailure
 import com.seleneling.browser.export.ImportResult
+import com.seleneling.browser.translate.TranslateStore
 import com.seleneling.browser.ui.vault.VaultSession
 import com.seleneling.browser.ui.vault.findFragmentActivity
 import com.seleneling.browser.vault.SecureWindow
@@ -128,6 +129,13 @@ fun ImportFlow(fingerprintSetting: Boolean, onBack: () -> Unit, onWallpaper: Boo
                 result.onSuccess {
                     vaultVerified = false
                     done = it
+                    if (ExportCategory.TRANSLATE in pick) {
+                        // 翻译 API Key 故意不导出：自定义/AI 供应商的 Key 缺了就提示用户重新填。
+                        val missing = TranslateStore.get(context).missingKeyProviderNames()
+                        if (missing.isNotEmpty()) {
+                            Toast.makeText(context, "翻译配置已导入，${missing.joinToString("、")} 的 API Key 未导入，请到翻译设置里重新填写", Toast.LENGTH_LONG).show()
+                        }
+                    }
                     if (it.vaultSkipped > 0) {
                         Toast.makeText(context, "已导入，保险箱里有 ${it.vaultSkipped} 条内容不完整，已跳过", Toast.LENGTH_LONG).show()
                     }

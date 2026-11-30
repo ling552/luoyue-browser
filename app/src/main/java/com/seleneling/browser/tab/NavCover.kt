@@ -14,15 +14,11 @@ package com.seleneling.browser.tab
  * 揭开：onPageCommitVisible；主框架出错页；用户停止加载；onPageFinished；渲染进程崩溃；
  * 关闭或切走该标签；以及 20 秒超时。等待 onPageStarted 期间，旧页的 finish / commit / 错误不能揭开。
  *
- * 0.3.17：0.3.16 的两条兜底仍不够——真机上还会出现「加载完成却一直空白，非得再刷新」。
- * 剩余缺口都在 onPageStarted 被漏掉时：① onPageFinished 的地址拿不到（null）时直接返回，
- * 即使进度已到 100% 也不揭开；② 目标页重定向回旧页地址、且进度在 onPageFinished 到达时
- * 还没到 0.99，三个地址比对全失败，盖板只能等 20 秒超时；③ 进度到 100% 后若当前地址仍像
- * 旧页，onProgress 只记 progressDone 不揭开，之后再无事件能揭开。
- * 因此再加三条：进度到 100% 直接揭开（进度是本次加载自己的信号，与地址无关）；onPageFinished
- * 先看 progressDone 再看地址是否为空；完成/提交地址与 WebView 当前地址一致时揭开——完成
- * 的文档就是当前正显示的文档；重定向回旧页时当前地址也是旧页，正好揭开；而旧页残留的
- * finish 到达时 WebView 当前地址已是新页，不会误揭（0.3.13 的保护仍在）。
+ * 0.3.19：0.3.17 的「进度 100% 直接揭开」把「加载完成」当成「内容可见」——慢网页
+ * 资源跑完（进度 100%）但首帧还没提交（onPageCommitVisible 未到），盖板揭早了，
+ * 露出白底 WebView，非得再刷新才显示。因此再加一个 committed（首帧已提交）：
+ * 正常导航下，进度 100% 与 onPageFinished 都要等首帧提交才揭开；onPageStarted 漏掉
+ * 时（awaitingStart）仍保留 0.3.17 的兜底，进度 100% / 完成事件可以直接揭开。
  */
 data class NavCover(
     val covering: Boolean = false,
@@ -41,6 +37,9 @@ data class NavCover(
     val targetUrl: String? = null,
     /** 0.3.16：本次加载的进度是否已到 100%（见 [onProgress]）。 */
     val progressDone: Boolean = false,
+    /** 0.3.19：本次导航的首帧是否已提交（见 [onCommitVisible]）。慢网页资源跑完但首帧
+     * 未提交时，进度 100% 与 onPageFinished 都不揭开，等首帧提交或 20 秒超时。 */
+    val committed: Boolean = false,
 ) {
     enum class NavIntent { NONE, HISTORY, RELOAD }
 
@@ -50,7 +49,7 @@ data class NavCover(
     fun beginLoad(now: Long, fromUrl: String? = null, targetUrl: String? = null): NavCover = copy(
         covering = true, awaitingStart = true, since = now,
         pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
-        fromUrl = fromUrl, targetUrl = targetUrl, progressDone = false,
+        fromUrl = fromUrl, targetUrl = targetUrl, progressDone = false, committed = false,
     )
 
     /** 前进 / 后退 / 刷新之前调用。 */
@@ -61,16 +60,16 @@ data class NavCover(
         return when {
             intent == NavIntent.HISTORY && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
-                waitingHistoryCommit = true, historyStartedAt = now, progressDone = false,
+                waitingHistoryCommit = true, historyStartedAt = now, progressDone = false, committed = false,
             )
             intent == NavIntent.RELOAD && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
-                waitingHistoryCommit = false, progressDone = false,
+                waitingHistoryCommit = false, progressDone = false, committed = false,
             )
             else -> copy(
                 covering = true, awaitingStart = false,
                 since = if (covering) since else now,
-                pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false,
+                pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false, committed = false,
             )
         }
     }
@@ -81,13 +80,14 @@ data class NavCover(
      * 那就是新页的首帧，不是旧页残留；地址拿不到或仍是旧页时继续等。
      * 0.3.17：提交地址与 WebView 当前地址一致时也揭开——提交的就是当前正显示的文档；
      * 重定向回旧页时当前地址也是旧页，正好揭开；旧页残留的提交到达时当前地址已是新页，不误揭。
+     * 0.3.19：揭开时置 committed=true，进度 100% 与 onPageFinished 才能跟进揭开。
      */
     fun onCommitVisible(committedUrl: String? = null, currentUrl: String? = null): NavCover {
-        if (!awaitingStart) return uncover()
+        if (!awaitingStart) return commitAndUncover()
         if (committedUrl.isNullOrBlank()) return this
-        if (!currentUrl.isNullOrBlank() && sameDocument(committedUrl, currentUrl)) return uncover()
-        if (sameDocument(targetUrl, committedUrl)) return uncover()
-        if (!sameDocument(fromUrl, committedUrl)) return uncover()
+        if (!currentUrl.isNullOrBlank() && sameDocument(committedUrl, currentUrl)) return commitAndUncover()
+        if (sameDocument(targetUrl, committedUrl)) return commitAndUncover()
+        if (!sameDocument(fromUrl, committedUrl)) return commitAndUncover()
         return this
     }
 
@@ -97,9 +97,15 @@ data class NavCover(
      * （目标页重定向回旧页地址、或完成地址拿不到的旧逻辑会永久盖住，见类注释）。
      * 0.3.17：先看 progressDone 再看地址是否为空（地址拿不到但进度已到 100% 也要揭开）；
      * 完成地址与 WebView 当前地址一致时揭开——完成的就是当前正显示的文档。
+     * 0.3.19：正常导航（已 onPageStarted）下，首帧未提交时完成事件不揭开——慢网页
+     * 资源跑完但首帧还没提交，揭开会露出白底；等 onCommitVisible 或 20 秒超时。
+     * 等待 onPageStarted 期间的分支保持 0.3.17 的兜底不变。
      */
     fun onPageFinished(finishedUrl: String? = null, currentUrl: String? = null): NavCover {
-        if (!awaitingStart) return uncover()
+        if (!awaitingStart) {
+            if (!committed) return this
+            return uncover()
+        }
         if (progressDone) return uncover()
         if (finishedUrl.isNullOrBlank()) return this
         // 0.3.13：部分真机 WebView 偶发漏掉 onPageStarted，若完成地址已不是旧文档，立即揭开盖板避免永久白屏
@@ -113,11 +119,17 @@ data class NavCover(
      * 0.3.13：进度已达 100% 且主文档已切离旧页时，兜底揭开盖板。
      * 0.3.17：进度到 100% 直接揭开——进度是本次加载自己的信号，与地址无关；目标页重定向
      * 回旧页、且 onPageFinished 先于进度 100% 到达时，只有这一条能揭开盖板。
+     * 0.3.19：进度到 100% 只代表资源跑完，不代表首帧已提交。正常导航下首帧未提交
+     * 时只记 progressDone，不揭开，等 onCommitVisible；仍在等 onPageStarted 时
+     * （awaitingStart）保留 0.3.17 的兜底——onPageStarted 漏掉时进度是唯一信号。
      */
     fun onProgress(progress: Float, currentUrl: String? = null): NavCover {
         if (!covering || progress < 0.99f) return this
         val done = copy(progressDone = true)
-        if (progress >= 1.0f) return done.uncover()
+        if (progress >= 1.0f) {
+            if (committed || awaitingStart) return done.uncover()
+            return done
+        }
         if (!awaitingStart) return done.uncover()
         if (!currentUrl.isNullOrBlank() && sameDocument(targetUrl, currentUrl)) return done.uncover()
         if (!currentUrl.isNullOrBlank() && !sameDocument(fromUrl, currentUrl)) return done.uncover()
@@ -180,6 +192,9 @@ data class NavCover(
     }
 
     private fun uncover(): NavCover = copy(covering = false, waitingHistoryCommit = false, pendingIntent = NavIntent.NONE, progressDone = false)
+
+    /** 首帧已提交并揭开盖板（0.3.19）：记下 committed，进度 100% 与 onPageFinished 才能跟进揭开。 */
+    private fun commitAndUncover(): NavCover = uncover().copy(committed = true)
 
     override fun toString(): String =
         "NavCover(covering=$covering, awaitingStart=$awaitingStart, intent=$pendingIntent, waitingHistory=$waitingHistoryCommit)"

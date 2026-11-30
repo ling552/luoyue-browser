@@ -57,6 +57,10 @@ object ImportSpec {
         ExportCategory.BOOKMARKS -> "${p.count} 项（书签、文件夹、稍后阅读）"
         ExportCategory.VAULT -> "${p.count} 个账号 · 需要备份密码"
         ExportCategory.SCRIPTS -> "${p.count} 个用户脚本"
+        ExportCategory.TRANSLATE -> "${p.count} 项（配置与翻译记忆，不含 API Key）"
+        ExportCategory.COOKIES -> "${p.count} 个 Cookie（导入后变为会话 Cookie）"
+        ExportCategory.ADBLOCK -> "${p.count} 项（订阅与规则）"
+        ExportCategory.DOWNLOADS -> "${p.count} 条下载记录"
     }
 
     fun resultLine(result: ImportResult): String {
@@ -69,6 +73,10 @@ object ImportSpec {
                 ExportCategory.BOOKMARKS -> "书签 $n 项"
                 ExportCategory.VAULT -> "保险箱 $n 个账号"
                 ExportCategory.SCRIPTS -> "脚本 $n 个"
+                ExportCategory.TRANSLATE -> "翻译 $n 项"
+                ExportCategory.COOKIES -> "Cookie $n 个"
+                ExportCategory.ADBLOCK -> "广告拦截 $n 项"
+                ExportCategory.DOWNLOADS -> "下载记录 $n 条"
             }
         }
     }

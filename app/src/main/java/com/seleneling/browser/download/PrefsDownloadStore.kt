@@ -33,6 +33,24 @@ class PrefsDownloadStore(private val prefs: SharedPreferences) : DownloadStore {
 
     fun all(): List<DownloadItem> = _items.value
 
+    /** 导出：未保留的隐身记录不导出；其余记录按磁盘 JSON 原样返回。 */
+    fun exportJson(): String = DownloadRecords.filterIncognito(prefs.getString(KEY, null) ?: return "[]")
+
+    /**
+     * 导入：把备份里的记录 JSON 写回并重读进内存。返回恢复的条数。
+     * 未保留的隐身记录会在写回前去掉（隐身数据不导出也不导入）。
+     */
+    @Synchronized
+    fun importJson(raw: String): Int {
+        prefs.edit().putString(KEY, DownloadRecords.filterIncognito(raw)).apply()
+        reload()
+        return _items.value.size
+    }
+
+    /** 重读磁盘记录（导入等外部写盘后调用，单例 StateFlow 不会自己感知磁盘变化）。 */
+    @Synchronized
+    fun reload() { _items.value = load() }
+
     @Synchronized
     fun remove(id: String) {
         save(DownloadRecords.remove(_items.value, id))
@@ -103,6 +121,21 @@ class PrefsDownloadStore(private val prefs: SharedPreferences) : DownloadStore {
 /** 下载记录的纯函数：去重、按时间倒序、限制数量，便于单元测试。 */
 object DownloadRecords {
     const val DEFAULT_CAP = 500
+
+    /**
+     * 导出/导入时去掉未保留的隐身记录（隐身数据不导出也不导入）。
+     * 输入输出都是记录 JSON 数组字符串；解析失败时原样返回，交给调用方处理。
+     */
+    fun filterIncognito(raw: String): String = runCatching {
+        val arr = JSONArray(raw)
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optBoolean("incognito", false) && !o.optBoolean("keep", false)) continue
+            out.put(o)
+        }
+        out.toString()
+    }.getOrDefault(raw)
 
     fun sanitize(items: List<DownloadItem>, cap: Int = DEFAULT_CAP): List<DownloadItem> {
         if (cap <= 0) return emptyList()

@@ -1,7 +1,11 @@
 package com.seleneling.browser.ui.home
 
 import com.seleneling.browser.ui.components.LyInsets
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -48,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -87,6 +92,7 @@ import com.seleneling.browser.ui.theme.LyText
 import com.seleneling.browser.ui.theme.LyTextSecondary
 import com.seleneling.browser.ui.theme.LyDivider
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToInt
 
 val LyBrandRed = Color(0xFFE5483F)
 /** 图标原图是白底：浅色背景上加一圈极淡描边，免得白边和背景糊在一起。 */
@@ -163,8 +169,14 @@ fun FavoritesHome(
         persist(cur)
     }
 
+    // 0.3.19：长按菜单可关闭。根 Column 包进 Box，遮罩放根部、菜单移到遮罩之上；
+    // 菜单位置仍跟随收藏卡片（卡片屏上顶 + 96dp），用卡片顶在 Column 内的位置
+    // 减去滚动量来定位；菜单打开时遮罩挡住滚动手势，位置冻结，不会错位。
+    val scrollState = rememberScrollState()
+    var cardTopInColumn by remember { mutableFloatStateOf(0f) }
+    Box(modifier.fillMaxSize()) {
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(LyInsets.topBars).padding(contentPadding)
+        Modifier.fillMaxSize().verticalScroll(scrollState).windowInsetsPadding(LyInsets.topBars).padding(contentPadding)
             .padding(horizontal = 16.dp)
             .then(
                 if (inReorder && !previewReorder) Modifier.pointerInput(Unit) {
@@ -222,7 +234,7 @@ fun FavoritesHome(
                         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 }
             } else {
-                Box {
+                Box(Modifier.onGloballyPositioned { cardTopInColumn = it.positionInParent().y }) {
                     FavoritesCard(
                         favorites = shown,
                         transparent = transparent,
@@ -249,20 +261,44 @@ fun FavoritesHome(
                             dropIndex = null
                         },
                     )
-                    shownMenu?.let { target ->
-                        FavoriteActionMenu(
-                            bookmark = target,
-                            onEdit = { menuFor = null; onEdit(target) },
-                            onCopyLink = { menuFor = null; onCopyLink(target) },
-                            onShare = { menuFor = null; onShare(target) },
-                            onRemoveFromHome = { menuFor = null; onRemoveFromHome(target) },
-                            onDelete = { menuFor = null; onDelete(target) },
-                        )
-                    }
                 }
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+    // 0.3.19：全屏遮罩，点空白处关闭菜单（只清 menuFor；previewMenuFor 非空时
+    // shownMenu 仍是预览项，强制显示不受影响，截图不受影响）。
+    if (shownMenu != null) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { menuFor = null },
+                )
+                .testTag("favorite-menu-scrim"),
+        )
+    }
+    // 菜单移到遮罩之上，位置仍跟随收藏卡片（卡片屏上顶 + 菜单内 96dp 顶边距）。
+    shownMenu?.let { target ->
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(0, (cardTopInColumn - scrollState.value).roundToInt()) },
+        ) {
+            FavoriteActionMenu(
+                bookmark = target,
+                onEdit = { menuFor = null; onEdit(target) },
+                onCopyLink = { menuFor = null; onCopyLink(target) },
+                onShare = { menuFor = null; onShare(target) },
+                onRemoveFromHome = { menuFor = null; onRemoveFromHome(target) },
+                onDelete = { menuFor = null; onDelete(target) },
+            )
+        }
+    }
+    // 0.3.19：返回键关闭菜单（只清 menuFor，预览强制显示不受影响）。
+    BackHandler(enabled = shownMenu != null) { menuFor = null }
     }
 }
 
@@ -524,14 +560,19 @@ private fun FavoriteTile(
             if (showPlaceholder) {
                 Box(Modifier.fillMaxSize().clip(tileShape).background(DropPlaceholder))
             } else {
+                // 0.3.19：tile 不再无条件铺 FavoriteTiles.colorFor 的实色底——透明 favicon
+                // 的透明处会透出底色（紫色 0xFF7B4FD0）。色值只作无图时首字字母的底色，
+                // 由 SiteIcon 在 bitmap==null 的分支里画。
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clip(tileShape)
-                        .background(Color(FavoriteTiles.colorFor(b))),
+                        .clip(tileShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    SiteIcon(url = b.url, title = b.title, size = 40.dp, modifier = Modifier.fillMaxSize())
+                    SiteIcon(
+                        url = b.url, title = b.title, size = 40.dp, modifier = Modifier.fillMaxSize(),
+                        fallbackBackground = Color(FavoriteTiles.colorFor(b)),
+                    )
                     FavoritesCardColors.iconStroke(LocalLyPalette.current.isDark)?.let { stroke ->
                         Box(Modifier.fillMaxSize().border(FavoritesCardColors.IconStrokeWidth, stroke, tileShape))
                     }
@@ -575,6 +616,12 @@ private fun FavoriteActionMenu(
             .shadow(12.dp, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .background(LySurface)
+            // 0.3.19：吞掉菜单自身的点击，避免点菜单也触发根部遮罩的关闭。
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
             .testTag("favorite-action-menu"),
     ) {
         items.forEachIndexed { i, (icon, label, action) ->

@@ -3,6 +3,7 @@ package com.seleneling.browser.ui.components
 import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -72,6 +73,11 @@ fun SiteIcon(
     modifier: Modifier = Modifier,
     /** 0.3.7：保险箱用圆角方块（设计稿 42/43）；默认圆形。 */
     shape: androidx.compose.ui.graphics.Shape = CircleShape,
+    /**
+     * 0.3.19：无图显示首字字母时的底色；有图时不画底——透明 favicon 的透明处不再
+     * 透出底色（主页收藏格曾因此透出紫色）。不传时字母兜底保持透明。
+     */
+    fallbackBackground: Color? = null,
 ) {
     val context = LocalContext.current
     val loader = LocalFaviconLoader.current
@@ -99,8 +105,12 @@ fun SiteIcon(
     }
 
     val letter = remember(title, url) { faviconFallbackLetter(title, url) }
+    // 0.3.19：底色只在无图（首字字母兜底）时画；有图时不画底，透明 favicon 的透明处
+    // 透出的是卡片本身，不再是底色。
+    val fallbackModifier =
+        if (bitmap == null && fallbackBackground != null) Modifier.background(fallbackBackground) else Modifier
     Box(
-        modifier.size(size).clip(shape).clearAndSetSemantics {},
+        modifier.size(size).clip(shape).then(fallbackModifier).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         bitmap?.let {

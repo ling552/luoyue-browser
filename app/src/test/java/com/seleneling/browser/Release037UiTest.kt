@@ -177,7 +177,7 @@ class Release037UiTest {
                     onPassword = { pw = it }, onConfirm = { confirm = it }, onToggleShow = {}, onExport = {}, onBack = {})
             }
         }
-        rule.onNodeWithText("导出 6 项 · 约 0.1 MB").assertExists()
+        rule.onNodeWithText("导出 10 项 · 约 0.1 MB").assertExists()
         rule.onNodeWithTag(ExportSpec.TAG_BUTTON).assertIsNotEnabled()
         rule.onNodeWithTag(ExportSpec.TAG_PASSWORD).performTextReplacement("12345678")
         rule.onNodeWithTag(ExportSpec.TAG_CONFIRM).performTextReplacement("1234567")

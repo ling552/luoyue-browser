@@ -71,6 +71,18 @@ data class ImportResult(
     val total: Int get() = perCategory.values.sum()
 }
 
+/** 备份里的一个 Cookie：所属 host + 单条 "name=value"。导入后变为会话 Cookie，HttpOnly 丢了。 */
+data class ImportedCookie(val host: String, val cookie: String)
+
+/** 备份里的翻译配置：prefs 全量 + 翻译记忆文件（可选）。API Key 不在备份里。 */
+data class ImportedTranslate(val values: Map<String, TypedSetting>, val memory: ByteArray?)
+
+/** 备份里的广告拦截配置：prefs 全量 + 规则文件（类别内相对路径 → 内容，如 "rules/<id>.txt"）。 */
+data class ImportedAdblock(val values: Map<String, TypedSetting>, val files: Map<String, ByteArray>)
+
+/** 备份里的下载记录：过滤后的记录 JSON + 条数（未保留的隐身记录已去掉）。 */
+data class ImportedDownloads(val rawJson: String, val count: Int)
+
 /** 导入的落盘目标（生产接各仓库；测试用假实现）。合并语义见各方法。 */
 interface ImportTarget {
     /** 设置：按导出时的类型原样写回同名键（覆盖），然后重读进内存。返回恢复的键数。 */
@@ -93,6 +105,18 @@ interface ImportTarget {
 
     /** 保险箱：同 origin + 用户名覆盖密码。返回写入条数。 */
     fun applyVault(credentials: List<ExportedCredential>): Int
+
+    /** 翻译配置：值写回 luoyue_translate_prefs（覆盖），记忆文件写回 filesDir，然后重读进内存。返回恢复的键数（记忆文件算 1）。 */
+    fun applyTranslate(values: Map<String, TypedSetting>, memory: ByteArray?): Int
+
+    /** 网页 Cookie：逐条 setCookie，完成后 flush。返回成功写入的条数。导入后都是会话 Cookie。 */
+    fun applyCookies(cookies: List<ImportedCookie>): Int
+
+    /** 广告拦截：prefs 写回（覆盖）+ 规则文件拷回 filesDir/adblock/，然后重读进内存。返回恢复的键数与文件数之和。 */
+    fun applyAdblock(values: Map<String, TypedSetting>, files: Map<String, ByteArray>): Int
+
+    /** 下载记录：记录 JSON 写回 luoyue_downloads 并重读进内存。返回恢复的条数。只导记录，不导文件本身。 */
+    fun applyDownloads(rawJson: String): Int
 }
 
 class DataImporter(private val target: ImportTarget) {
@@ -132,6 +156,10 @@ class DataImporter(private val target: ImportTarget) {
                     counts[cat] = target.applyVault(creds)
                     vaultSkipped = parsed.vaultSkipped
                 }
+                ExportCategory.TRANSLATE -> parsed.translate?.let { counts[cat] = target.applyTranslate(it.values, it.memory) }
+                ExportCategory.COOKIES -> parsed.cookies?.let { counts[cat] = target.applyCookies(it) }
+                ExportCategory.ADBLOCK -> parsed.adblock?.let { counts[cat] = target.applyAdblock(it.values, it.files) }
+                ExportCategory.DOWNLOADS -> parsed.downloads?.let { counts[cat] = target.applyDownloads(it.rawJson) }
             }
         }
         return ImportResult(counts, vaultSkipped)
@@ -147,6 +175,10 @@ class DataImporter(private val target: ImportTarget) {
         val history: List<HistoryEntry>?,
         val bookmarks: Triple<List<Bookmark>, List<BookmarkFolder>, List<ReadingListItem>>?,
         val scripts: List<ImportedScript>?,
+        val translate: ImportedTranslate?,
+        val cookies: List<ImportedCookie>?,
+        val adblock: ImportedAdblock?,
+        val downloads: ImportedDownloads?,
         val hasVaultFile: Boolean,
         val vaultCount: Int,
         val vaultCredentials: List<ExportedCredential>?,
@@ -194,6 +226,10 @@ class DataImporter(private val target: ImportTarget) {
         var history: List<HistoryEntry>? = null
         var bookmarks: Triple<List<Bookmark>, List<BookmarkFolder>, List<ReadingListItem>>? = null
         var scripts: List<ImportedScript>? = null
+        var translate: ImportedTranslate? = null
+        var cookies: List<ImportedCookie>? = null
+        var adblock: ImportedAdblock? = null
+        var downloads: ImportedDownloads? = null
         var vaultCredentials: List<ExportedCredential>? = null
         var vaultSkipped = 0
         val vaultCount = vaultMeta?.optInt("count", 0) ?: 0
@@ -219,6 +255,22 @@ class DataImporter(private val target: ImportTarget) {
                 ExportCategory.SCRIPTS -> {
                     scripts = parseScripts(files)
                     counts[cat] = scripts.size
+                }
+                ExportCategory.TRANSLATE -> {
+                    translate = parseTranslate(files)
+                    counts[cat] = translate.values.size + if (translate.memory != null) 1 else 0
+                }
+                ExportCategory.COOKIES -> {
+                    cookies = parseCookies(files["cookies/cookies.json"] ?: throw ImportFailure.Corrupt("备份文件缺失：cookies/cookies.json"))
+                    counts[cat] = cookies.size
+                }
+                ExportCategory.ADBLOCK -> {
+                    adblock = parseAdblock(files)
+                    counts[cat] = adblock.values.size + adblock.files.size
+                }
+                ExportCategory.DOWNLOADS -> {
+                    downloads = parseDownloads(files["downloads/downloads.json"] ?: throw ImportFailure.Corrupt("备份文件缺失：downloads/downloads.json"))
+                    counts[cat] = downloads.count
                 }
                 ExportCategory.VAULT -> {
                     counts[cat] = vaultCount
@@ -253,6 +305,10 @@ class DataImporter(private val target: ImportTarget) {
             history = history,
             bookmarks = bookmarks,
             scripts = scripts,
+            translate = translate,
+            cookies = cookies,
+            adblock = adblock,
+            downloads = downloads,
             hasVaultFile = hasVaultFile,
             vaultCount = vaultCount,
             vaultCredentials = vaultCredentials,
@@ -387,6 +443,53 @@ class DataImporter(private val target: ImportTarget) {
                 ?: throw ImportFailure.Corrupt("备份文件缺失：scripts/sources/${script.id}.user.js")
             ImportedScript(script, source)
         }
+    }
+
+    private fun parseTranslate(files: Map<String, ByteArray>): ImportedTranslate {
+        // 翻译配置与设置是同一份 {"values": {...}} 格式，复用 parseSettings。
+        val values = parseSettings(files["translate/translate.json"] ?: throw ImportFailure.Corrupt("备份文件缺失：translate/translate.json"))
+        return ImportedTranslate(values, files["translate/memory.json"])
+    }
+
+    private fun parseCookies(bytes: ByteArray): List<ImportedCookie> {
+        val root = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
+            ?: throw ImportFailure.Corrupt("备份文件已损坏")
+        val arr = root.optJSONArray("cookies") ?: return emptyList()
+        val out = ArrayList<ImportedCookie>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val host = o.optString("host").ifBlank { continue }
+            val items = o.optJSONArray("items") ?: continue
+            for (j in 0 until items.length()) {
+                val cookie = items.optString(j).ifBlank { continue }
+                out += ImportedCookie(host, cookie)
+            }
+        }
+        return out
+    }
+
+    private fun parseAdblock(files: Map<String, ByteArray>): ImportedAdblock {
+        val values = parseSettings(files["adblock/adblock.json"] ?: throw ImportFailure.Corrupt("备份文件缺失：adblock/adblock.json"))
+        val ruleFiles = LinkedHashMap<String, ByteArray>()
+        for ((path, bytes) in files) {
+            // 只收 adblock/rules/ 下的扁平文件名（<id>.txt / <id>.meta），防路径穿越。
+            if (!path.startsWith("adblock/rules/")) continue
+            val name = path.removePrefix("adblock/rules/")
+            if (name.isBlank() || "/" in name || ".." in name) continue
+            if (!name.endsWith(".txt") && !name.endsWith(".meta")) continue
+            ruleFiles[name] = bytes
+        }
+        return ImportedAdblock(values, ruleFiles)
+    }
+
+    private fun parseDownloads(bytes: ByteArray): ImportedDownloads {
+        val root = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
+            ?: throw ImportFailure.Corrupt("备份文件已损坏")
+        val arr = root.optJSONArray("items") ?: return ImportedDownloads("[]", 0)
+        // 未保留的隐身记录不导入（与导出一致）；过滤后重新序列化，条数按过滤后的算。
+        val filtered = com.seleneling.browser.download.DownloadRecords.filterIncognito(arr.toString())
+        val count = runCatching { JSONArray(filtered).length() }.getOrDefault(0)
+        return ImportedDownloads(filtered, count)
     }
 
     private fun parseVaultCredentials(plain: ByteArray): Pair<List<ExportedCredential>, Int> {

@@ -102,8 +102,31 @@ class NavCoverTest {
     }
 
     @Test fun pageFinishedRemovesCoverAfterStart() {
-        assertFalse(covered().onPageFinished().covering)
+        // 0.3.19：正常导航下首帧未提交时，完成事件不揭开——慢网页资源跑完但首帧
+        // 还没提交，揭开会露出白底 WebView；首帧提交后再完成才揭开。
+        assertTrue(covered().onPageFinished().covering)
+        assertFalse(covered().onCommitVisible().onPageFinished().covering)
         assertTrue(NavCover().beginLoad(0).onPageFinished().covering)
+    }
+
+    // 0.3.19：慢网页——进度 100% 但首帧未提交时仍盖住，等 onCommitVisible 再揭开。
+    @Test fun slowPageProgressHundredKeepsCoverUntilCommitVisible() {
+        var c = covered()
+        c = c.onProgress(1.0f)
+        assertTrue("慢网页进度 100% 但首帧未提交时仍盖住", c.covering)
+        assertTrue(c.progressDone)
+        c = c.onCommitVisible()
+        assertFalse(c.covering)
+        assertTrue(c.committed)
+    }
+
+    // 0.3.19：慢网页——完成事件先于首帧提交时仍盖住，等 onCommitVisible 再揭开。
+    @Test fun slowPageFinishBeforeCommitKeepsCoverUntilCommitVisible() {
+        var c = covered()
+        c = c.onPageFinished()
+        assertTrue("慢网页完成事件先于首帧提交时仍盖住", c.covering)
+        c = c.onCommitVisible()
+        assertFalse(c.covering)
     }
 
     @Test fun renderProcessGoneRemovesCover() {

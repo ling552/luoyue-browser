@@ -1,6 +1,7 @@
 package com.seleneling.browser
 
 import android.net.Uri
+import com.seleneling.browser.export.AndroidExportSource
 import com.seleneling.browser.export.BackupFormat
 import com.seleneling.browser.export.ExportCleanup
 import com.seleneling.browser.export.ExportInFlight
@@ -42,6 +43,10 @@ class DataExportTest {
             ExportCategory.BOOKMARKS -> mapOf("bookmarks.json" to """{"bookmarks":[]}""".toByteArray())
             ExportCategory.SCRIPTS -> mapOf("scripts.json" to "{}".toByteArray(), "sources/x.user.js" to "// js".toByteArray())
             ExportCategory.VAULT -> emptyMap()
+            ExportCategory.TRANSLATE -> mapOf("translate.json" to """{"values":{"display_mode":{"type":"string","value":"TRANSLATED_ONLY"}}}""".toByteArray(), "memory.json" to "{}".toByteArray())
+            ExportCategory.COOKIES -> mapOf("cookies.json" to """{"cookies":[{"host":"example.com","items":["session=abc"]}]}""".toByteArray())
+            ExportCategory.ADBLOCK -> mapOf("adblock.json" to """{"values":{"enabled":{"type":"boolean","value":true}}}""".toByteArray(), "rules/easylist.txt" to "||ads.example.com^".toByteArray())
+            ExportCategory.DOWNLOADS -> mapOf("downloads.json" to """{"items":[{"id":"d1","url":"https://example.com/a.zip","fileName":"a.zip"}]}""".toByteArray())
         }
         override fun vaultCredentials(): List<ExportedCredential> {
             vaultReads++
@@ -69,7 +74,7 @@ class DataExportTest {
         val manifest = JSONObject(String(files.getValue("manifest.json")))
         assertFalse(manifest.has("vault"))
         assertFalse(String(buf.toByteArray(), Charsets.ISO_8859_1).contains(secret))
-        assertEquals(listOf("settings", "wallpaper", "history", "bookmarks", "scripts"),
+        assertEquals(listOf("settings", "wallpaper", "history", "bookmarks", "scripts", "translate", "cookies", "adblock", "downloads"),
             (0 until manifest.getJSONArray("categories").length()).map { manifest.getJSONArray("categories").getString(it) })
     }
 
@@ -196,6 +201,28 @@ class DataExportTest {
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         assertTrue(ExportCleanup.deleteFailedDocument(app.contentResolver, uri))
         assertFalse("失败路径应删掉已创建的文档", file.exists())
+    }
+
+    @Test fun realSourceExportsCookiesFromHistoryDomains() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("luoyue_data", android.content.Context.MODE_PRIVATE).edit()
+            .putString("history_json", """[{"url":"https://example.com/page","title":"E","at":1000,"n":1}]""")
+            .putString("bookmarks_json", """[{"id":1,"title":"G","url":"https://github.com/ling552","created":1000}]""")
+            .apply()
+        val cm = android.webkit.CookieManager.getInstance()
+        cm.setCookie("https://example.com", "session=abc123")
+        cm.setCookie("https://github.com", "user_session=xyz")
+        // 不在历史/书签里的域名不导出。
+        cm.setCookie("https://other.com", "nope=1")
+        val files = AndroidExportSource(app).files(ExportCategory.COOKIES)
+        val root = JSONObject(String(files.getValue("cookies.json")))
+        val arr = root.getJSONArray("cookies")
+        val byHost = (0 until arr.length()).associate {
+            arr.getJSONObject(it).getString("host") to arr.getJSONObject(it).getJSONArray("items")
+        }
+        assertEquals(setOf("example.com", "github.com"), byHost.keys)
+        assertEquals("session=abc123", byHost.getValue("example.com").getString(0))
+        assertEquals("user_session=xyz", byHost.getValue("github.com").getString(0))
     }
 
     @Test fun armRejectsShortPasswordAndBackgroundResetsWhenIdle() {

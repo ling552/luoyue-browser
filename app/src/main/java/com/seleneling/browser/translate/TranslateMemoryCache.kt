@@ -124,6 +124,14 @@ class TranslateMemoryCache internal constructor(
         }
     }
 
+    /** 导入后重读磁盘文件（单例缓存不会自己感知磁盘变化）。 */
+    fun reload() {
+        synchronized(lock) {
+            loaded = false
+            sites.clear()
+        }
+    }
+
     fun stats(): Pair<Int, Int> = synchronized(lock) {
         ensureLoadedLocked()
         val entries = sites.values.sumOf { it.size }

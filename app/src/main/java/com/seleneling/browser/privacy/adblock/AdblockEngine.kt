@@ -388,6 +388,15 @@ class AdblockEngine internal constructor(
         matcher = if (lists.isEmpty()) null else FilterMatcher(EasyListParser.merge(lists))
     }
 
+    /**
+     * 导入后重读磁盘配置与规则文件（单例 state 不会自己感知磁盘变化）。
+     * 注意不是 [refresh]：refresh 是联网更新订阅，会重新下载规则并可能覆盖刚导入的规则文件。
+     */
+    fun reload() {
+        state = store.load()
+        rebuild()
+    }
+
     fun checkUpdatesIfDue(scope: CoroutineScope, now: Long = System.currentTimeMillis(), force: Boolean = false, onWifi: Boolean = true) {
         if (!force && state.wifiOnly && !onWifi) return
         if (!force && !store.isDue(state, now)) return

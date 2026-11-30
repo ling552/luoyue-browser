@@ -70,6 +70,10 @@ object ExportSpec {
         ExportCategory.BOOKMARKS -> "主页收藏 ${s?.favoriteCount ?: 0} 个 · 书签 ${s?.bookmarkCount ?: 0} 个"
         ExportCategory.VAULT -> "${s?.vaultCount ?: 0} 个账号 · 需设置加密密码"
         ExportCategory.SCRIPTS -> "${s?.scriptCount ?: 0} 个用户脚本及启用状态"
+        ExportCategory.TRANSLATE -> "翻译引擎、目标语言与翻译记忆（不含 API Key）"
+        ExportCategory.COOKIES -> "网站登录状态（导入后变为会话 Cookie，不含 HttpOnly）"
+        ExportCategory.ADBLOCK -> "订阅、自定义规则与白名单"
+        ExportCategory.DOWNLOADS -> "下载记录（不含文件本身与隐身记录）"
     }
 
     fun buttonLabel(selection: Set<ExportCategory>, s: ExportSummary?): String {

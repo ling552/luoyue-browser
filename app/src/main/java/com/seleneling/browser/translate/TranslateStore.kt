@@ -120,6 +120,26 @@ class TranslateStore internal constructor(
         _state.value = load()
     }
 
+    /** 导入后重读磁盘配置（单例 StateFlow 不会自己感知磁盘变化）。 */
+    fun reload() { refresh() }
+
+    /**
+     * 导入后检查：返回缺少 Key 的 AI 供应商名（供导入完成页提示用户重新填 Key）。
+     * 自定义供应商（用户自己建的）缺 Key 一定提示；当前引擎是 AI 供应商但缺 Key 也提示
+     * （load() 会把它回退到免费引擎，所以直接读 prefs 里的 active_engine）。
+     * 翻译 API Key 本身不导出，导入后这些供应商都不能用，直到用户重新填 Key。
+     */
+    fun missingKeyProviderNames(): List<String> {
+        val cfg = current
+        val names = LinkedHashSet<String>()
+        cfg.providers.filter { it.isCustom && !cfg.hasKey(it.id) }.forEach { names += it.name }
+        val active = prefs.getString(K_ACTIVE, null)
+        if (active != null && FreeTranslateEngine.byId(active) == null) {
+            cfg.providers.firstOrNull { it.id == active }?.takeIf { !cfg.hasKey(it.id) }?.let { names += it.name }
+        }
+        return names.toList()
+    }
+
     private fun load(): TranslateConfig {
         val overrides = loadOverrides()
         val presets = PresetAiProviders.ALL.map { p ->
