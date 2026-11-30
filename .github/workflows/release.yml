@@ -83,7 +83,14 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -e
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
+          # 去掉粘贴时可能带入的空白/换行；正确值去掉空白后应为 3532 字符
+          CLEAN=$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n')
+          echo "keystore base64 length: ${#CLEAN} (expected 3532)"
+          if [ "${#CLEAN}" -ne 3532 ]; then
+            echo "ANDROID_KEYSTORE_BASE64 长度不对，Secret 可能被截断或损坏，请重新设置"
+            exit 1
+          fi
+          printf '%s' "$CLEAN" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
           test -s "$GITHUB_WORKSPACE/release.keystore"
 
       - name: Build release APK
