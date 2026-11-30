@@ -13,8 +13,8 @@
 # 版本号唯一来源是 app/build.gradle.kts 里的 versionName。
 #
 # 需要的仓库 Secrets（Settings > Secrets and variables > Actions）：
-#   ANDROID_KEYSTORE_BASE64    发布密钥库文件的 base64（luoyue-browser-release.keystore）
-#   ANDROID_KEYSTORE_PASSWORD  密钥库密码（库密码与密钥密码相同）
+#   ANDROID_KEYSTORE_PASSPHRASE  解密 ci/release.keystore.enc 的口令（32 位）
+#   ANDROID_KEYSTORE_PASSWORD    密钥库密码（库密码与密钥密码相同）
 #
 # 注意：API 37 平台目前公开渠道下不到（dl.google.com 上 platform-37 404），
 # 这里沿用本地验证过的办法：装 android-36 后复制一份改名 android-37 并改
@@ -78,19 +78,17 @@ jobs:
           sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
           ls "$P37/source.properties" && grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
 
-      - name: Decode release keystore
+      - name: Decrypt release keystore
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSPHRASE: ${{ secrets.ANDROID_KEYSTORE_PASSPHRASE }}
         run: |
           set -e
-          # 去掉粘贴时可能带入的空白/换行；正确值去掉空白后应为 3532 字符
-          CLEAN=$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n')
-          echo "keystore base64 length: ${#CLEAN} (expected 3532)"
-          if [ "${#CLEAN}" -ne 3532 ]; then
-            echo "ANDROID_KEYSTORE_BASE64 长度不对，Secret 可能被截断或损坏，请重新设置"
-            exit 1
-          fi
-          printf '%s' "$CLEAN" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
+          # 密钥库以 AES-256 加密文件形式存在仓库 ci/release.keystore.enc，
+          # 口令只存在 GitHub Secret（32 位短口令，粘贴可靠）。不直接传 3.5KB 的
+          # base64：之前两次粘贴 base64 都丢了字符（一次 invalid input，一次少 1 字符）。
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
+            -in ci/release.keystore.enc -out "$GITHUB_WORKSPACE/release.keystore" \
+            -pass pass:"$ANDROID_KEYSTORE_PASSPHRASE"
           test -s "$GITHUB_WORKSPACE/release.keystore"
 
       - name: Build release APK
