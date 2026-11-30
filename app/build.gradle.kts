@@ -13,11 +13,37 @@ android {
         applicationId = "com.seleneling.browser"
         minSdk = 26
         targetSdk = 37
-        versionCode = 33
-        versionName = "0.3.17"
+        versionCode = 34
+        versionName = "0.3.18"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    // 0.3.18：发布版改用专用发布密钥签名。之前 release 一直用 debug 签名配置，而沙箱里
+    // ~/.android/debug.keystore 不持久、每次构建都自动生成一把新密钥，导致 v0.3.15/16/17
+    // 三个包签名各不相同，手机上无法覆盖更新（签名不一致）。密钥文件放在仓库外；本地构建
+    // 从 ~/.gradle/gradle.properties（luoyueRelease*）读，CI（GitHub Actions）从环境
+    // 变量（LUOYUE_RELEASE_*，密钥以 Secret 存 GitHub）读；都没有时回退到 debug 签名。
+    fun signingValue(propName: String, envName: String): String? =
+        (project.findProperty(propName) as String?)?.takeIf { it.isNotBlank() }
+            ?: System.getenv(envName)?.takeIf { it.isNotBlank() }
+    val releaseStoreFile = signingValue("luoyueReleaseStoreFile", "LUOYUE_RELEASE_STORE_FILE")
+        ?.let { project.file(it) }?.takeIf { it.exists() }
+    val releaseStorePassword = signingValue("luoyueReleaseStorePassword", "LUOYUE_RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = signingValue("luoyueReleaseKeyAlias", "LUOYUE_RELEASE_KEY_ALIAS") ?: "luoyue"
+    val releaseKeyPassword = signingValue("luoyueReleaseKeyPassword", "LUOYUE_RELEASE_KEY_PASSWORD")
+    val hasReleaseKeystore = releaseStoreFile != null &&
+        !releaseStorePassword.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
+    if (hasReleaseKeystore) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -28,7 +54,8 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release")
+            else signingConfigs.getByName("debug")
         }
     }
 
