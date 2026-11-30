@@ -36,6 +36,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # 用 Runner 预装的 Android SDK（/usr/local/lib/android/sdk）。
+      # 不要用 android-actions/setup-android@v3：它会跑 `sdkmanager tools`，
+      # 而 `tools` 这个旧包已从仓库下架，会报 Failed to find package 'tools' 失败
+      #（2026-11-30 第一次运行就是这么失败的）。
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,11 +53,9 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install SDK packages
         run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           yes | sdkmanager --licenses || true
           sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
