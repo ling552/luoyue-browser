@@ -78,6 +78,8 @@ data class MainMenuState(
     /** 0.3.12：网页翻译（在网页内显示，翻译中/已翻译高亮蓝底，长按进翻译设置）。 */
     val includeTranslateCell: Boolean = false,
     val translating: Boolean = false,
+    /** 0.3.21：当前页面已在书签中，菜单书签格显示「取消书签」（蓝底填充星形）。 */
+    val isBookmarked: Boolean = false,
 )
 
 class MainMenuActions(
@@ -124,7 +126,12 @@ fun mainMenuCells(state: MainMenuState, actions: MainMenuActions): List<MenuCell
         add(MenuCell("无图模式", LyIcons.NoImages, MenuCellKind.Toggle(state.noImages), onClick = actions.onNoImages))
 
         add(MenuCell("页内查找", LyIcons.FindInPage, MenuCellKind.Action, enabled = page, onClick = actions.onFindInPage))
-        add(MenuCell("添加书签", LyIcons.Star, MenuCellKind.Action, enabled = page, onClick = actions.onAddBookmark))
+        // 0.3.21：已收藏时显示「取消书签」，Toggle(true) 蓝底白图标 + 填充星形即填充颜色。
+        if (state.isBookmarked) {
+            add(MenuCell("取消书签", LyIcons.StarFilled, MenuCellKind.Toggle(true), enabled = page, onClick = actions.onAddBookmark))
+        } else {
+            add(MenuCell("添加书签", LyIcons.Star, MenuCellKind.Action, enabled = page, onClick = actions.onAddBookmark))
+        }
         add(MenuCell("分享", LyIcons.Share, MenuCellKind.Action, enabled = page, onClick = actions.onShare))
         add(MenuCell("复制链接", LyIcons.Link, MenuCellKind.Action, enabled = page, onClick = actions.onCopyLink))
         add(MenuCell("刷新", LyIcons.Refresh, MenuCellKind.Action, enabled = page, onClick = actions.onRefresh))

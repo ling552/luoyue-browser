@@ -9,8 +9,9 @@ import java.util.ArrayDeque
  * 灵动工具栏快捷切换引擎的格子模型与选择逻辑（设计稿 48 / 48b）。
  *
  * 1 格 = 48dp，2 格 = 102dp（含 6dp 间距）。每侧最多 3 格。
- * 引擎名宽 + 左右各 8dp 放得下 1 格就占 1 格（谷歌、必应），否则 2 格（DuckDuckGo、360 搜索）。
- * 左侧按顺序先排满再换右侧，一个引擎不跨摄像头。当前默认引擎固定勾选并排第一个。
+ * 引擎名宽 + 左右各 8dp 放得下 1 格就占 1 格（谷歌、必应、360），否则 2 格（DuckDuckGo）。
+ * 左侧按顺序先排满再换右侧，一个引擎不跨摄像头。存储列表里当前默认引擎固定勾选并排第一个；
+ * 工具栏条带不显示当前引擎，空位按目录顺序自动补齐（见 [displayList]）。
  */
 object QuickSwitch {
     const val SLOT_DP = 48
@@ -104,7 +105,7 @@ object QuickSwitch {
         }
         val placed = mutableListOf<SearchEngine>()
         for (e in seed) {
-            if (e in layout(placed + e, defaultEngine, sides).fitted) placed += e
+            if (e in place(placed + e, defaultEngine, sides).fitted) placed += e
         }
         return placed
     }
@@ -290,8 +291,53 @@ object QuickSwitch {
         val fitted: List<SearchEngine> get() = left.map { it.engine } + right.map { it.engine }
     }
 
-    /** 左侧先排满再换右侧；放不下的引擎跳过（不截断名字、不跨摄像头）。 */
-    fun layout(
+    /**
+     * 快捷切换：把 [target] 与当前引擎互换，并把 [target] 变成新默认。
+     * 存储列表里当前引擎恒在第一位，所以互换就是下标 0 与 [target] 所在下标对调，
+     * 其余顺序不变；例如 [必应, 谷歌, DuckDuckGo, 搜狗] 点 DuckDuckGo 后变成
+     * [DuckDuckGo, 谷歌, 必应, 搜狗]。
+     * [target] 不在列表里时退化为置顶（与 [promoteDefault] 一致）；
+     * 当前引擎是自定义（不进快捷切换、存表里没有它）时只改默认、不互换。
+     */
+    fun switchTo(
+        list: List<SearchEngine>,
+        current: SearchEngine,
+        target: SearchEngine,
+    ): List<SearchEngine> {
+        if (!target.quickSwitchable) return sanitize(list, current)
+        if (target == current) return sanitize(list, current)
+        if (!current.quickSwitchable) return promoteDefault(list, target)
+        val packed = sanitize(list, current)
+        val idx = packed.indexOf(target)
+        if (idx < 0) return promoteDefault(packed, target)
+        if (idx == 0) return packed
+        val swapped = packed.toMutableList()
+        swapped[0] = target
+        swapped[idx] = current
+        return fitFromFront(swapped)
+    }
+
+    /**
+     * 工具栏条带实际显示的列表：先滤掉当前引擎，再按目录顺序（[CATALOG]，
+     * 即枚举声明顺序）逐个试放补齐空位，跳过当前引擎和已在列表里的，
+     * 放不下的跳过（与 [fitFromFront] / [place] 的贪心一致）。
+     * 补的是显示，不是存储：补进来的引擎不会写入存储列表。
+     */
+    fun displayList(
+        list: List<SearchEngine>,
+        current: SearchEngine,
+        sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
+    ): List<SearchEngine> {
+        val shown = sanitize(list, current).filter { it != current }.toMutableList()
+        for (candidate in CATALOG) {
+            if (candidate == current || candidate in shown) continue
+            if (candidate in place(shown + candidate, current, sides).fitted) shown += candidate
+        }
+        return shown
+    }
+
+    /** 不滤当前引擎、不补空位的原始摆放：存储列表的容量核算（[defaultListFor]、[editor]、[remainingSides]）用它。 */
+    private fun place(
         chosen: List<SearchEngine>,
         current: SearchEngine,
         sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
@@ -313,6 +359,18 @@ object QuickSwitch {
         val total = sides.total
         return Layout(left, right, used, total, (total - used).coerceAtLeast(0), current)
     }
+
+    /**
+     * 工具栏条带布局：不显示当前引擎，空位按目录顺序自动补齐（见 [displayList]）。
+     * 左侧先排满再换右侧；放不下的引擎跳过（不截断名字、不跨摄像头）。
+     * 因此条带里永远没有 isCurrent 的芯片；[Chip.isCurrent] 的高亮分支保留，
+     * 供仍直接画存储列表的地方使用。
+     */
+    fun layout(
+        chosen: List<SearchEngine>,
+        current: SearchEngine,
+        sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
+    ): Layout = place(displayList(chosen, current, sides), current, sides)
 
     data class Option(
         val engine: SearchEngine,
@@ -343,8 +401,12 @@ object QuickSwitch {
         sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
     ): Editor {
         val packed = sanitize(selected, defaultEngine)
+        // 容量核算（已用 / 剩余 / 还差几格）按存储列表算：默认引擎占格、补位不占格，
+        // 否则条带补满后所有未选引擎都会被误判为放不下。
+        val storedLay = place(packed, defaultEngine, sides)
+        // 预览条是工具栏同款：不显示当前引擎、空位自动补齐。
         val lay = layout(packed, defaultEngine, sides)
-        val fittedSet = lay.fitted.toSet()
+        val fittedSet = storedLay.fitted.toSet()
         val list = packed.filter { it in fittedSet }
         val remainingBySide = remainingSides(list, sides)
         val options = buildList {
@@ -372,12 +434,12 @@ object QuickSwitch {
                 ))
             }
         }
-        return Editor(list, lay.used, lay.total, lay.remaining, options, lay)
+        return Editor(list, storedLay.used, storedLay.total, storedLay.remaining, options, lay)
     }
 
-    /** 当前左右两侧分别还剩几格。 */
+    /** 当前左右两侧分别还剩几格（按存储列表算，不含条带补位）。 */
     fun remainingSides(selected: List<SearchEngine>, sides: SideSlots): Pair<Int, Int> {
-        val lay = layout(selected, selected.firstOrNull() ?: SearchEngine.FALLBACK, sides)
+        val lay = place(selected, selected.firstOrNull() ?: SearchEngine.FALLBACK, sides)
         val leftUsed = lay.left.sumOf { it.cost }
         val rightUsed = lay.right.sumOf { it.cost }
         return (sides.left - leftUsed).coerceAtLeast(0) to (sides.right - rightUsed).coerceAtLeast(0)

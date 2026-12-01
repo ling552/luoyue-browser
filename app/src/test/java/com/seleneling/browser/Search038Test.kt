@@ -35,7 +35,7 @@ class Search038Test {
         val built = SearchEngine.entries.filter { it.quickSwitchable }
         assertEquals(12, built.size)
         assertEquals(
-            listOf("百度", "必应", "谷歌", "搜狗", "360 搜索", "夸克", "DuckDuckGo", "Yandex", "Brave", "Startpage", "Ecosia", "Yahoo"),
+            listOf("百度", "必应", "谷歌", "搜狗", "360", "夸克", "DuckDuckGo", "Yandex", "Brave", "Startpage", "Ecosia", "Yahoo"),
             built.map { it.label },
         )
         assertTrue(SearchEngine.entries.contains(SearchEngine.CUSTOM))
@@ -57,7 +57,8 @@ class Search038Test {
         assertEquals(1, QuickSwitch.slotCost("搜狗"))
         assertEquals(1, QuickSwitch.slotCost("夸克"))
         assertEquals(2, QuickSwitch.slotCost("DuckDuckGo"))
-        assertEquals(2, QuickSwitch.slotCost("360 搜索"))
+        assertEquals(1, QuickSwitch.slotCost("360"))
+        assertEquals(1, QuickSwitch.slotCost(SearchEngine.SO360))
         assertEquals(2, QuickSwitch.slotCost("Yandex"))
         assertEquals(2, QuickSwitch.slotCost("Brave"))
         assertEquals(2, QuickSwitch.slotCost("Startpage"))
@@ -71,12 +72,105 @@ class Search038Test {
         val lay = QuickSwitch.layout(QuickSwitch.FACTORY, SearchEngine.BAIDU)
         assertEquals(6, lay.used)
         assertEquals(0, lay.remaining)
-        assertEquals(listOf("百度", "谷歌", "必应"), lay.left.map { it.label })
-        assertEquals(listOf("DuckDuckGo", "搜狗"), lay.right.map { it.label })
-        assertTrue(lay.left.first().isCurrent)
-        assertFalse(lay.right.any { it.isCurrent })
-        // 当前引擎也显示
-        assertTrue(lay.fitted.contains(SearchEngine.BAIDU))
+        assertEquals(listOf("谷歌", "必应", "搜狗"), lay.left.map { it.label })
+        assertEquals(listOf("DuckDuckGo", "360"), lay.right.map { it.label })
+        // 当前引擎不显示，条带里没有高亮芯片；空位按目录顺序补了 360
+        assertFalse(lay.left.any { it.isCurrent } || lay.right.any { it.isCurrent })
+        assertFalse(lay.fitted.contains(SearchEngine.BAIDU))
+        assertTrue(lay.fitted.contains(SearchEngine.SO360))
+    }
+
+    @Test fun quickSwitchSwapsCurrentWithTarget() {
+        val stored = listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU)
+        // 点 DuckDuckGo：下标 0 的必应与它对调，其余顺序不变
+        assertEquals(
+            listOf(SearchEngine.DUCKDUCKGO, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.SOGOU),
+            QuickSwitch.switchTo(stored, SearchEngine.BING, SearchEngine.DUCKDUCKGO),
+        )
+        val switched = BrowserSettings(
+            searchEngine = SearchEngine.BING, quickSwitchEngines = stored,
+        ).withQuickEngine(SearchEngine.DUCKDUCKGO)
+        assertEquals(SearchEngine.DUCKDUCKGO, switched.searchEngine)
+        assertEquals(
+            listOf(SearchEngine.DUCKDUCKGO, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.SOGOU),
+            switched.quickSwitchEngines,
+        )
+        // 点当前引擎本身：不动
+        assertEquals(stored, QuickSwitch.switchTo(stored, SearchEngine.BING, SearchEngine.BING))
+        // 点不在列表里的引擎：置顶，旧默认紧随其后
+        assertEquals(
+            listOf(SearchEngine.SOGOU, SearchEngine.BING, SearchEngine.GOOGLE),
+            QuickSwitch.switchTo(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING, SearchEngine.SOGOU),
+        )
+        // 写盘再读盘不打乱互换后的顺序
+        val serialized = QuickSwitch.serialize(switched.quickSwitchEngines, switched.searchEngine)
+        assertEquals(switched.quickSwitchEngines, QuickSwitch.migrate(serialized, switched.searchEngine))
+    }
+
+    @Test fun quickSwitchFromCustomOnlyChangesDefault() {
+        val stored = listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO)
+        val settings = BrowserSettings(
+            searchEngine = SearchEngine.CUSTOM,
+            customSearchTemplate = "https://example.com/s?q=%s",
+            quickSwitchEngines = stored,
+        ).withQuickEngine(SearchEngine.GOOGLE)
+        assertEquals(SearchEngine.GOOGLE, settings.searchEngine)
+        // 自定义不在存表里，无可互换：只改默认（新默认置顶，其余顺序不变）
+        assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO), settings.quickSwitchEngines)
+        assertEquals(settings.quickSwitchEngines, QuickSwitch.switchTo(stored, SearchEngine.CUSTOM, SearchEngine.GOOGLE))
+    }
+
+    @Test fun bandHidesCurrentEngineAndAutoFillsInCatalogOrder() {
+        // 存表只有 2 个引擎：滤掉当前必应后，谷歌 1 格，按目录顺序补百度、搜狗、360、夸克
+        val lay = QuickSwitch.layout(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING)
+        assertFalse(lay.fitted.contains(SearchEngine.BING))
+        assertFalse(lay.left.any { it.isCurrent } || lay.right.any { it.isCurrent })
+        assertEquals(
+            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK),
+            lay.fitted,
+        )
+        assertEquals(5, lay.used)
+        assertEquals(1, lay.remaining)
+        assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU), lay.left.map { it.engine })
+        assertEquals(listOf(SearchEngine.SO360, SearchEngine.QUARK), lay.right.map { it.engine })
+        // 窄容量（2+2）同样补到满格为止
+        val narrow = QuickSwitch.layout(
+            listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING, QuickSwitch.SideSlots(2, 2),
+        )
+        assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360), narrow.fitted)
+        assertEquals(4, narrow.used)
+        assertEquals(0, narrow.remaining)
+        // displayList 本身：补进来的是显示，不是存储
+        assertEquals(
+            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK),
+            QuickSwitch.displayList(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING),
+        )
+    }
+
+    @Test fun so360CostsOneSlotAfterRename() {
+        assertEquals("360", SearchEngine.SO360.label)
+        assertEquals(1, QuickSwitch.slotCost(SearchEngine.SO360))
+        assertEquals(1, QuickSwitch.slotCost("360"))
+        val lay = QuickSwitch.layout(listOf(SearchEngine.BING, SearchEngine.SO360), SearchEngine.BING)
+        assertEquals(1, lay.left.first { it.engine == SearchEngine.SO360 }.cost)
+        assertEquals(48, lay.left.first { it.engine == SearchEngine.SO360 }.widthDp)
+    }
+
+    @Test fun editorPreviewHidesCurrentButCountsStoredSlots() {
+        val ed = QuickSwitch.editor(QuickSwitch.FACTORY, SearchEngine.BAIDU)
+        // 预览条是工具栏同款：不显示百度，空位补 360
+        assertFalse(ed.layout.fitted.contains(SearchEngine.BAIDU))
+        assertTrue(ed.layout.fitted.contains(SearchEngine.SO360))
+        assertEquals(6, ed.layout.used)
+        // 已用格子仍按存表算：百度占 1 格，补进来的 360 不占
+        assertEquals(6, ed.used)
+        assertEquals(0, ed.remaining)
+        // 存表只有 2 个引擎时：预览补到 5 格，已用仍是存表的 2 格
+        val small = QuickSwitch.editor(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING)
+        assertEquals(2, small.used)
+        assertEquals(4, small.remaining)
+        assertEquals(5, small.layout.used)
+        assertFalse(small.layout.fitted.contains(SearchEngine.BING))
     }
 
     @Test fun noCutoutSplitsAtCenterThreePerSide() {
@@ -109,7 +203,7 @@ class Search038Test {
         assertTrue(ddg.enabled)
         val so360 = ed.options.first { it.engine == SearchEngine.SO360 }
         assertFalse(so360.enabled)
-        assertEquals("还差 2 格", so360.detail)
+        assertEquals("还差 1 格", so360.detail)
         val def = ed.options.first { it.isDefault }
         assertEquals(SearchEngine.BAIDU, def.engine)
         assertFalse(def.enabled)
@@ -262,14 +356,17 @@ class Search038Test {
         assertEquals(4, lay.total)
         assertTrue(lay.used <= 4)
         assertFalse(lay.fitted.size > 4)
-        // 左先排 百度+谷歌，必应改到右侧，DuckDuckGo(2) 放不下被丢掉，搜狗占右侧余 1 格
-        assertEquals(listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE), lay.left.map { it.engine })
-        assertEquals(listOf(SearchEngine.BING, SearchEngine.SOGOU), lay.right.map { it.engine })
-        assertFalse(lay.fitted.contains(SearchEngine.DUCKDUCKGO))
+        // 左先排 谷歌+必应，DuckDuckGo(2) 占右侧，搜狗放不下被丢掉；当前引擎百度不显示
+        assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BING), lay.left.map { it.engine })
+        assertEquals(listOf(SearchEngine.DUCKDUCKGO), lay.right.map { it.engine })
+        assertFalse(lay.fitted.contains(SearchEngine.BAIDU))
+        assertFalse(lay.fitted.contains(SearchEngine.SOGOU))
         val ed = QuickSwitch.editor(QuickSwitch.FACTORY, SearchEngine.BAIDU, sides)
         assertEquals(4, ed.total)
         assertEquals(lay.used, ed.used)
-        assertEquals(lay.fitted, ed.selected)
+        // 存表仍含当前引擎百度（占格），条带不显示它，两者拟合列表不再相同
+        assertEquals(listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.SOGOU), ed.selected)
+        assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO), lay.fitted)
         val ddg = ed.options.first { it.engine == SearchEngine.DUCKDUCKGO }
         assertFalse(ddg.selected)
         assertFalse(ddg.enabled)

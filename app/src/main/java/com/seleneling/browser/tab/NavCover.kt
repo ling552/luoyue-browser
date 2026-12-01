@@ -11,7 +11,8 @@ package com.seleneling.browser.tab
  * 前进 / 后退：先不盖；onPageStarted 之后若 [HISTORY_MISS_MS] 内没有 onPageCommitVisible，视为缓存未命中再盖。
  * 刷新始终不盖。盖板色用新页背景色（拿不到就浅色白 / 深色 #16181E）+ 顶部进度条。
  *
- * 揭开：onPageCommitVisible；主框架出错页；用户停止加载；onPageFinished；渲染进程崩溃；
+ * 揭开：视觉状态就绪（onVisualStateReady，主信号）；主框架出错页；用户停止加载；
+ * onPageFinished + 进度 100% 后 2.5 秒仍无 visual-ready（漏信号兜底）；渲染进程崩溃；
  * 关闭或切走该标签；以及 20 秒超时。等待 onPageStarted 期间，旧页的 finish / commit / 错误不能揭开。
  *
  * 0.3.19：0.3.17 的「进度 100% 直接揭开」把「加载完成」当成「内容可见」——慢网页
@@ -24,6 +25,17 @@ package com.seleneling.browser.tab
  * 完成事件照样直接揭开，首帧没提交就露出白底，进度条也随之隐藏。awaitingStart
  * 分支也要等首帧提交：进度 100% / 完成事件到达、但首帧还没提交时不揭开，等
  * onPageCommitVisible 或 20 秒超时。首帧提交是唯一的揭开信号（超时除外）。
+ *
+ * 0.3.21：首帧提交（onPageCommitVisible）也不是「内容可见」——官方文档原话，
+ * commit 只保证「旧页内容不再被画出来」，下一次绘制显示的是 WebView 背景色或新页的
+ * 部分内容；commit 触发时露出来的完全可能是纯白底。这就是用户说的「瞬间加载」：
+ * 加载 UI 瞬间没了，内容并没有跟着出来。更严重的是 Chromium 有一类已知 bug 会同时
+ * 漏掉 onPageStarted 和 onPageCommitVisible，新页完全不显示，再 loadUrl 一次就好。
+ * 因此揭开信号改成 WebView.postVisualStateCallback 的 visual-ready（视觉状态已就绪、
+ * 可在下一帧绘制），commit 降为次要信号，只记 committed，不再单独揭开（前进 / 后退
+ * 缓存命中除外——那页早已画好）。进度 100% 与完成事件同样只记数，不揭开。
+ * 兜底：onPageFinished + 进度 100% 后 2.5 秒仍无 visual-ready，视为漏信号，揭开盖板
+ * 并让界面强制重绘 / 确认空白后重载一次（只一次，避免循环）。
  */
 data class NavCover(
     val covering: Boolean = false,
@@ -43,8 +55,22 @@ data class NavCover(
     /** 0.3.16：本次加载的进度是否已到 100%（见 [onProgress]）。 */
     val progressDone: Boolean = false,
     /** 0.3.19：本次导航的首帧是否已提交（见 [onCommitVisible]）。慢网页资源跑完但首帧
-     * 未提交时，进度 100% 与 onPageFinished 都不揭开，等首帧提交或 20 秒超时。 */
+     * 未提交时，进度 100% 与 onPageFinished 都不揭开，等首帧提交或 20 秒超时。
+     * 0.3.21：commit 只保证旧页不再被画，不代表新页内容已画好，降为次要信号——
+     * 只记数，不再单独揭开盖板（前进 / 后退缓存命中除外）。 */
     val committed: Boolean = false,
+    /** 0.3.21：本次导航的视觉状态是否已就绪（WebView.postVisualStateCallback）。
+     * 揭开盖板的主信号：内容可在下一帧画出来。 */
+    val visualReady: Boolean = false,
+    /** 0.3.21：本次导航的 onPageFinished 是否已到达（属于新页的完成事件）。 */
+    val finished: Boolean = false,
+    /** 0.3.21：完成事件与进度 100% 都满足的时间（uptime ms）；0 = 未满足。
+     * visual-ready 漏信号兜底的计时起点。 */
+    val finishedAt: Long = 0L,
+    /** 0.3.21：visual-ready 漏信号兜底已揭开盖板，界面应强制重绘并确认空白后重载一次。 */
+    val visualMissed: Boolean = false,
+    /** 0.3.21：visual-ready 兜底已触发过一次自动重载；避免循环。 */
+    val reloadAttempted: Boolean = false,
 ) {
     enum class NavIntent { NONE, HISTORY, RELOAD }
 
@@ -55,6 +81,7 @@ data class NavCover(
         covering = true, awaitingStart = true, since = now,
         pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
         fromUrl = fromUrl, targetUrl = targetUrl, progressDone = false, committed = false,
+        visualReady = false, finished = false, finishedAt = 0L, visualMissed = false, reloadAttempted = false,
     )
 
     /** 前进 / 后退 / 刷新之前调用。 */
@@ -66,34 +93,54 @@ data class NavCover(
             intent == NavIntent.HISTORY && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
                 waitingHistoryCommit = true, historyStartedAt = now, progressDone = false, committed = false,
+                visualReady = false, finished = false, finishedAt = 0L, visualMissed = false,
             )
             intent == NavIntent.RELOAD && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
                 waitingHistoryCommit = false, progressDone = false, committed = false,
+                visualReady = false, finished = false, finishedAt = 0L, visualMissed = false,
             )
             else -> copy(
                 covering = true, awaitingStart = false,
                 since = if (covering) since else now,
                 pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false, committed = false,
+                visualReady = false, finished = false, finishedAt = 0L, visualMissed = false,
             )
         }
     }
 
     /**
-     * 新页第一帧可见（含缓存命中的前进 / 后退）。
+     * 新页第一帧提交（含缓存命中的前进 / 后退）。
      * 0.3.16：等待 onPageStarted 期间也揭开——只要提交的地址是本次目标、或已不是旧页，
      * 那就是新页的首帧，不是旧页残留；地址拿不到或仍是旧页时继续等。
      * 0.3.17：提交地址与 WebView 当前地址一致时也揭开——提交的就是当前正显示的文档；
      * 重定向回旧页时当前地址也是旧页，正好揭开；旧页残留的提交到达时当前地址已是新页，不误揭。
      * 0.3.19：揭开时置 committed=true，进度 100% 与 onPageFinished 才能跟进揭开。
+     * 0.3.21：commit 只保证旧页不再被画，不代表新页内容已画好（白底也算「提交」），
+     * 降为次要信号：只记 committed，不再单独揭开——揭开只由 visual-ready 做。
+     * 唯一例外是前进 / 后退缓存命中（waitingHistoryCommit）：那页早已画好，commit
+     * 到达即清掉等待态（本来就没盖板）。awaitingStart 下仍按地址过滤，旧页残留的提交
+     * 不得把 committed 置真。
      */
     fun onCommitVisible(committedUrl: String? = null, currentUrl: String? = null): NavCover {
-        if (!awaitingStart) return commitAndUncover()
+        if (waitingHistoryCommit) return copy(committed = true, waitingHistoryCommit = false)
+        if (!awaitingStart) return copy(committed = true)
         if (committedUrl.isNullOrBlank()) return this
-        if (!currentUrl.isNullOrBlank() && sameDocument(committedUrl, currentUrl)) return commitAndUncover()
-        if (sameDocument(targetUrl, committedUrl)) return commitAndUncover()
-        if (!sameDocument(fromUrl, committedUrl)) return commitAndUncover()
+        if (!currentUrl.isNullOrBlank() && sameDocument(committedUrl, currentUrl)) return copy(committed = true)
+        if (sameDocument(targetUrl, committedUrl)) return copy(committed = true)
+        if (!sameDocument(fromUrl, committedUrl)) return copy(committed = true)
         return this
+    }
+
+    /**
+     * 0.3.21：视觉状态已就绪（WebView.postVisualStateCallback）——内容可在下一帧画出来，
+     * 揭开盖板的主信号。awaitingStart 下也揭开：回调与本次导航绑定（requestId 过滤过期回调），
+     * 到达即说明当前文档的视觉状态已就绪。
+     */
+    fun onVisualStateReady(): NavCover {
+        // 内容已画好，前进 / 后退的缓存等待也不再需要（否则 150ms 后会误盖）。
+        val marked = copy(visualReady = true, waitingHistoryCommit = false)
+        return if (covering) marked.uncover() else marked
     }
 
     /**
@@ -107,20 +154,25 @@ data class NavCover(
      * 0.3.20：等待 onPageStarted 期间也一样——完成事件不代表首帧已提交，首帧未提交
      * 时不揭开，等 onPageCommitVisible 或 20 秒超时。下面 0.3.16/0.3.17 的地址兜底
      * 只在已提交时才走到（此时盖板其实已由 onPageCommitVisible 揭开）。
+     * 0.3.21：完成事件只记数，不揭开——揭开只由 visual-ready / 漏信号兜底做。
+     * 属于新页的完成事件置 finished=true；完成与进度 100% 都满足时记下 finishedAt，
+     * 供 [tick] 的 visual-ready 漏信号兜底计时。awaitingStart 下用地址判断这次完成
+     * 是否属于新页（旧页残留的完成不记数）。
      */
-    fun onPageFinished(finishedUrl: String? = null, currentUrl: String? = null): NavCover {
-        if (!awaitingStart) {
-            if (!committed) return this
-            return uncover()
-        }
-        if (!committed) return this
-        if (progressDone) return uncover()
-        if (finishedUrl.isNullOrBlank()) return this
-        // 0.3.13：部分真机 WebView 偶发漏掉 onPageStarted，若完成地址已不是旧文档，立即揭开盖板避免永久白屏
-        if (!currentUrl.isNullOrBlank() && sameDocument(finishedUrl, currentUrl)) return uncover()
-        if (sameDocument(targetUrl, finishedUrl)) return uncover()
-        if (!sameDocument(fromUrl, finishedUrl)) return uncover()
-        return this
+    fun onPageFinished(finishedUrl: String? = null, currentUrl: String? = null, now: Long = 0L): NavCover {
+        val isNew = if (!awaitingStart) true else isNewPageFinish(finishedUrl, currentUrl)
+        if (!isNew) return this
+        val at = if (progressDone && finishedAt == 0L && now > 0L) now else finishedAt
+        return copy(finished = true, finishedAt = at)
+    }
+
+    /** awaitingStart 下：这次完成事件是否属于本次导航的新页（不是旧页残留）。 */
+    private fun isNewPageFinish(finishedUrl: String?, currentUrl: String?): Boolean {
+        if (finishedUrl.isNullOrBlank()) return false
+        if (!currentUrl.isNullOrBlank() && sameDocument(finishedUrl, currentUrl)) return true
+        if (sameDocument(targetUrl, finishedUrl)) return true
+        if (!sameDocument(fromUrl, finishedUrl)) return true
+        return false
     }
 
     /**
@@ -133,18 +185,14 @@ data class NavCover(
      * 0.3.20：awaitingStart 下也不再把进度当揭开信号——慢网页上 onPageStarted 被漏掉
      * 时，进度 100% 照样不代表首帧已提交；只记 progressDone，等 onCommitVisible
      * 或 20 秒超时。
+     * 0.3.21：[0.99, 1.0) 的分支也不再揭开——那是 0.3.13 的残留，与「内容可见才揭开」
+     * 自相矛盾（进度经常在 99% 停一会儿，盖板会在首帧未提交时消失、露出白底）。
+     * 进度只记数：到 100% 且已完成时记下 finishedAt，供 [tick] 的漏信号兜底计时。
      */
-    fun onProgress(progress: Float, currentUrl: String? = null): NavCover {
+    fun onProgress(progress: Float, currentUrl: String? = null, now: Long = 0L): NavCover {
         if (!covering || progress < 0.99f) return this
         val done = copy(progressDone = true)
-        if (progress >= 1.0f) {
-            if (committed) return done.uncover()
-            return done
-        }
-        if (!awaitingStart) return done.uncover()
-        if (!committed) return done
-        if (!currentUrl.isNullOrBlank() && sameDocument(targetUrl, currentUrl)) return done.uncover()
-        if (!currentUrl.isNullOrBlank() && !sameDocument(fromUrl, currentUrl)) return done.uncover()
+        if (progress >= 1.0f && finished && finishedAt == 0L && now > 0L) return done.copy(finishedAt = now)
         return done
     }
 
@@ -178,7 +226,14 @@ data class NavCover(
     fun abort(): NavCover = copy(
         covering = false, awaitingStart = false,
         pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false,
+        finished = false, finishedAt = 0L, visualMissed = false,
     )
+
+    /** 0.3.21：visual-ready 兜底已确认（内容已画好或已重载一次），清掉漏信号标记。 */
+    fun clearVisualMissed(): NavCover = copy(visualMissed = false)
+
+    /** 0.3.21：visual-ready 兜底已触发自动重载，清掉标记并记下已重载过一次。 */
+    fun markReloadAttempted(): NavCover = copy(visualMissed = false, reloadAttempted = true)
 
     /**
      * 前进 / 后退在 [HISTORY_MISS_MS] 内未提交首帧 → 视为缓存未命中，盖上；
@@ -187,10 +242,13 @@ data class NavCover(
     /**
      * 轮询间隔：前进/后退等缓存命中时按 [HISTORY_MISS_MS] 剩余时间，
      * 不要沿用盖板超时那档最多 1 秒的间隔（否则后退补盖会晚最多 1 秒）。
+     * 0.3.21：visual-ready 漏信号兜底计时中时，按兜底剩余时间轮询，别晚于宽限。
      */
     fun nextPollDelay(now: Long): Long = when {
         waitingHistoryCommit && !covering ->
             (HISTORY_MISS_MS - (now - historyStartedAt)).coerceAtLeast(1L)
+        covering && finished && progressDone && !visualReady && finishedAt > 0L && !reloadAttempted ->
+            (VISUAL_MISS_MS - (now - finishedAt)).coerceAtLeast(1L).coerceAtMost(1_000L)
         covering ->
             (TIMEOUT_MS - (now - since)).coerceAtLeast(1L).coerceAtMost(1_000L)
         else -> 1_000L
@@ -199,14 +257,20 @@ data class NavCover(
     fun tick(now: Long): NavCover = when {
         waitingHistoryCommit && now - historyStartedAt >= HISTORY_MISS_MS ->
             copy(covering = true, since = now, waitingHistoryCommit = false)
+        // 0.3.21：visual-ready 漏信号兜底——完成 + 进度 100% 后 2.5 秒仍无 visual-ready，
+        // 视为 commit/visual-ready 双双漏掉的 Chromium bug：揭开盖板并置 visualMissed，
+        // 界面强制重绘、确认空白后重载一次（只一次）。只在本次导航没重载过时触发。
+        covering && finished && progressDone && !visualReady && finishedAt > 0L &&
+            now - finishedAt >= VISUAL_MISS_MS && !reloadAttempted ->
+            copy(
+                covering = false, awaitingStart = false, waitingHistoryCommit = false,
+                pendingIntent = NavIntent.NONE, progressDone = false, finishedAt = 0L, visualMissed = true,
+            )
         covering && now - since > TIMEOUT_MS -> abort()
         else -> this
     }
 
     private fun uncover(): NavCover = copy(covering = false, waitingHistoryCommit = false, pendingIntent = NavIntent.NONE, progressDone = false)
-
-    /** 首帧已提交并揭开盖板（0.3.19）：记下 committed，进度 100% 与 onPageFinished 才能跟进揭开。 */
-    private fun commitAndUncover(): NavCover = uncover().copy(committed = true)
 
     override fun toString(): String =
         "NavCover(covering=$covering, awaitingStart=$awaitingStart, intent=$pendingIntent, waitingHistory=$waitingHistoryCommit)"
@@ -215,6 +279,8 @@ data class NavCover(
         const val INTENT_TTL_MS = 3_000L
         const val HISTORY_MISS_MS = 150L
         const val TIMEOUT_MS = 20_000L
+        /** 0.3.21：完成 + 进度 100% 后等 visual-ready 的宽限（Chromium 漏信号 workaround 的 2.5 秒判定）。 */
+        const val VISUAL_MISS_MS = 2_500L
         /** 拿不到新页背景色时的盖板颜色（与条带兜底一致）。 */
         const val FALLBACK_LIGHT = 0xFFFFFFFF
         const val FALLBACK_DARK = 0xFF16181E
@@ -230,10 +296,11 @@ data class NavCover(
         /**
          * 0.3.20：资源跑完（进度 > 0.99）但首帧未提交时，进度条停在最后一格，别消失——
          * 内容还没可见，进度条消失会让用户以为加载完了。首帧提交后才隐藏。
+         * 0.3.21：门改成 visualReady——内容真正可画之前进度条不消失。
          */
-        fun shownProgress(covering: Boolean, progress: Float, committed: Boolean = true): Float? = when {
+        fun shownProgress(covering: Boolean, progress: Float, visualReady: Boolean = true): Float? = when {
             progress in 0.01f..0.99f -> progress
-            progress > 0.99f && !committed -> 0.99f
+            progress > 0.99f && !visualReady -> 0.99f
             covering -> 0.08f
             else -> null
         }

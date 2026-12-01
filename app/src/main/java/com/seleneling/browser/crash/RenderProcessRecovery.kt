@@ -9,6 +9,10 @@ package com.seleneling.browser.crash
  *  - 后台标签：销毁死 view，记下 pendingUrl，切回来再加载，不立即重载、不改当前标签的恢复界面；
  *  - 只有当前标签才自动重载或显示「页面已崩溃」。
  * 第一次立刻重载当前页；短时间内再次崩溃则进入可恢复状态，避免死循环。
+ * 0.3.21：区分「真崩溃」与「被系统杀掉」——[RenderProcessGoneDetail.didCrash] 为 false
+ * 时渲染进程是被系统因内存不足杀掉的，不是页面本身崩溃。快速上滑时每秒要光栅化大量新图块，
+ * 内存吃紧的设备上系统会直接杀渲染进程；此前不区分一律自动重载，页面回到顶部、表单丢失，
+ * 看起来就像「上滑自动重新加载」。被杀时不自动重载，改为显示恢复界面、等用户点重新加载。
  */
 object RenderProcessRecovery {
     /** 短时间内再次崩溃则不再自动重载，避免崩溃循环。 */
@@ -51,12 +55,15 @@ object RenderProcessRecovery {
      * @param title 当前标题
      * @param now 当前时间
      * @param lastCrashAtMs 该标签上一次渲染崩溃的时间；null 表示第一次
+     * @param didCrash 渲染进程是否真的崩溃（[RenderProcessGoneDetail.didCrash]）。
+     * false = 被系统因内存不足杀掉，不自动重载，只显示恢复界面。
      */
     fun plan(
         currentUrl: String?,
         title: String?,
         now: Long = System.currentTimeMillis(),
         lastCrashAtMs: Long? = null,
+        didCrash: Boolean = true,
     ): Plan {
         val url = currentUrl?.trim().orEmpty().let { u ->
             if (u.isBlank() || u == "about:blank") "" else u
@@ -66,7 +73,7 @@ object RenderProcessRecovery {
         return Plan(
             url = url,
             title = title.orEmpty(),
-            autoReload = canLoad && !loop,
+            autoReload = canLoad && !loop && didCrash,
             showRecovery = true,
         )
     }
@@ -75,9 +82,10 @@ object RenderProcessRecovery {
         matched: MatchedTab?,
         now: Long = System.currentTimeMillis(),
         lastCrashAtMs: Long? = null,
+        didCrash: Boolean = true,
     ): Decision {
         if (matched == null) return Decision(unmatched = true)
-        val plan = plan(matched.url, matched.title, now, lastCrashAtMs)
+        val plan = plan(matched.url, matched.title, now, lastCrashAtMs, didCrash)
         val url = plan.url.ifBlank { null }
         return if (matched.isCurrent) {
             Decision(

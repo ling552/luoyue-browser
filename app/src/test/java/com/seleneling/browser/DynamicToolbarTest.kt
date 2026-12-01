@@ -2,6 +2,7 @@ package com.seleneling.browser
 
 import com.seleneling.browser.settings.BrowserSettings
 import com.seleneling.browser.settings.CapsuleAction
+import com.seleneling.browser.settings.CapsuleGesture
 import com.seleneling.browser.settings.IslandPosition
 import com.seleneling.browser.settings.ToolbarChoice
 import com.seleneling.browser.settings.ToolbarChoices
@@ -12,6 +13,7 @@ import com.seleneling.browser.ui.chrome.IslandGestures
 import com.seleneling.browser.ui.chrome.IslandLayout
 import com.seleneling.browser.ui.chrome.IslandRect
 import com.seleneling.browser.ui.chrome.IslandText
+import com.seleneling.browser.ui.chrome.capsuleDragEndKind
 import com.seleneling.browser.ui.chrome.shouldPerformCapsuleAction
 import com.seleneling.browser.settings.IslandStyle
 import com.seleneling.browser.settings.IslandTuning
@@ -447,6 +449,18 @@ class DynamicToolbarTest {
         assertTrue(shouldPerformCapsuleAction(CapsuleAction.REFRESH) { true })
         assertTrue(shouldPerformCapsuleAction(CapsuleAction.BACK) { false })
         assertTrue(shouldPerformCapsuleAction(CapsuleAction.FORWARD) { false })
+    }
+
+    @Test fun capsuleFastSwipeUpDoesNothing() {
+        // 0.3.21：胶囊上快速上滑（大负 dy）→ 无动作，绝不走刷新
+        assertNull(capsuleDragEndKind(0f to -300f * dp, t, true, dp))
+        assertNull(capsuleDragEndKind(10f * dp to -80f * dp, t, true, dp))
+        // 以水平为主、只带一点上漂的横滑仍是后退 / 前进（不被上滑门误杀）
+        assertEquals(CapsuleGesture.RIGHT, capsuleDragEndKind(t * 1.5f to -10f, t, true, dp))
+        assertEquals(CapsuleGesture.LEFT, capsuleDragEndKind(-t * 1.5f to -10f, t, true, dp))
+        // 下拉刷新与横滑本身不受影响
+        assertEquals(CapsuleGesture.DOWN, capsuleDragEndKind(0f to 80f * dp, t, true, dp))
+        assertEquals(CapsuleGesture.RIGHT, capsuleDragEndKind(t * 1.5f to 0f, t, true, dp))
     }
 
     @Test fun pullFromSystemZoneIsLeftToSystem() {

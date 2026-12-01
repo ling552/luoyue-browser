@@ -532,7 +532,10 @@ fun BrowserScreen(
     val laterSwitch = remember { arrayOfNulls<(BrowserTab) -> Unit>(1) }
     val laterCapture = remember { arrayOfNulls<(android.view.View) -> android.graphics.Bitmap?>(1) }
     val laterDownload = remember { arrayOfNulls<(DownloadRequest) -> Unit>(1) }
-    val laterRenderGone = remember { arrayOfNulls<(android.webkit.WebView) -> Unit>(1) }
+    // 0.3.21：渲染进程消失时把 RenderProcessGoneDetail 一起透传（didCrash 区分真崩溃与被系统杀掉）。
+    val laterRenderGone = remember { arrayOfNulls<(android.webkit.WebView, android.webkit.RenderProcessGoneDetail?) -> Unit>(1) }
+    // 0.3.21：onCloseWindow 在 ensureWebView 里创建（closeTab 声明在它后面，直接调不到），走同一套延后绑定。
+    val laterCloseTab = remember { arrayOfNulls<(BrowserTab) -> Unit>(1) }
     val laterDispatch = remember { arrayOfNulls<(com.seleneling.browser.settings.CapsuleAction) -> com.seleneling.browser.settings.CapsuleActionResult>(1) }
     val laterNavigate = remember { arrayOfNulls<(String) -> Unit>(1) }
     val laterScheduleTabState = remember { arrayOfNulls<(com.seleneling.browser.tab.BrowserTab) -> Unit>(1) }
@@ -1120,7 +1123,7 @@ fun BrowserScreen(
                 onAdblockHit = { t.adblockBlockedCount += 1 },
                 onProgress = {
                     t.progress = it
-                    if (it >= 0.99f) t.navCover = t.navCover.onProgress(it, t.webView?.url)
+                    if (it >= 0.99f) t.navCover = t.navCover.onProgress(it, t.webView?.url, android.os.SystemClock.uptimeMillis())
                 },
                 onTitle = { title ->
                     t.title = title
@@ -1158,7 +1161,7 @@ fun BrowserScreen(
                 },
                 onPageFinished = { v, url ->
                     val finishedUrlEarly = url ?: v.url
-                    t.navCover = t.navCover.onPageFinished(finishedUrlEarly, v.url)
+                    t.navCover = t.navCover.onPageFinished(finishedUrlEarly, v.url, android.os.SystemClock.uptimeMillis())
                     v.invalidate()
                     v.postInvalidateOnAnimation()
                     if (!isIncognito && url != null) { // 隐身不写历史（IncognitoPolicy.shouldRecordHistory）
@@ -1225,13 +1228,40 @@ fun BrowserScreen(
                     t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
                     loginCapture?.onPageCommitVisible(t.id, url)
                 },
+                onVisualStateReady = {
+                    // 0.3.21：视觉状态已就绪，内容可在下一帧画出来——揭开盖板的主信号。
+                    t.navCover = t.navCover.onVisualStateReady()
+                    t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
+                },
+                onCreateWindow = { _, resultMsg ->
+                    // 0.3.21：target=_blank / window.open()——建新标签页，把新 WebView 交给 transport。
+                    // 目标地址由 transport 驱动新 WebView 加载，建标签时还不知道，不做 SafeUrls 校验
+                    // （后续导航仍走 shouldOverrideUrlLoading）。
+                    val nt = makeTab()
+                    nt.showHome = false
+                    // makeTab 可能带上自定义新标签页地址；窗口的地址由 transport 驱动加载，
+                    // 必须清掉 pendingUrl，否则 ensureWebView 会先加载新标签页地址、与 transport 打架。
+                    nt.pendingUrl = null
+                    nt.openerId = activeTab().id
+                    tabs += nt
+                    val newView = ensureWebView(nt)
+                    val transport = resultMsg.obj as android.webkit.WebView.WebViewTransport
+                    transport.setWebView(newView)
+                    resultMsg.sendToTarget()
+                    laterSwitch[0]?.invoke(nt)
+                    true
+                },
+                onCloseWindow = { closedView ->
+                    // 0.3.21：window.close()——关掉该窗口对应的标签（closeTab 声明在后，走延后绑定）。
+                    tabs.firstOrNull { it.webView === closedView }?.let { laterCloseTab[0]?.invoke(it) }
+                },
                 onVisitedHistory = { url ->
                     t.navCover = t.navCover.onVisitedHistory(url)
                     loginCapture?.onVisitedHistory(t.id, url)
                     laterScheduleTabState[0]?.invoke(t)
                 },
                 onMainFrameError = { t.navCover = t.navCover.onMainFrameError() },
-                onRenderProcessGone = { view, _ -> laterRenderGone[0]?.invoke(view) },
+                onRenderProcessGone = { view, detail -> laterRenderGone[0]?.invoke(view, detail) },
                 onScriptLink = { v, url, kind, referer ->
                     // 0.3.2：.user.js / 普通 .js 主框架导航 → 不显示网页，流式读取后弹「安装脚本？」（普通 .js 没头就照常打开）
                     t.navCover = t.navCover.abort()
@@ -1439,6 +1469,8 @@ fun BrowserScreen(
         persistTabs()
     }
 
+    laterCloseTab[0] = { closeTab(it) }
+
     fun undoLastClose() {
         val p = undoClose.consumeUndo() ?: return
         undoPrompt = null
@@ -1483,6 +1515,8 @@ fun BrowserScreen(
     }
 
     fun useQuickEngine(engine: com.seleneling.browser.settings.SearchEngine, newTab: Boolean) {
+        // 快捷切换：点按与长按都换默认引擎（与在哪打开无关），新旧默认在存储列表里互换位置。
+        settingsStore.update { it.withQuickEngine(engine) }
         val pageUrl = if (!showHome && tab.hasPage) tab.url else null
         val keyword = com.seleneling.browser.search.SearchKeyword.extract(pageUrl, customTemplate = settingsStore.current.customSearchTemplate)
         val template = if (engine == com.seleneling.browser.settings.SearchEngine.CUSTOM) settingsStore.current.searchTemplate() else engine.template
@@ -1592,7 +1626,7 @@ fun BrowserScreen(
         tabTranslateStates.remove(tab.id)
     }
 
-    fun handleRenderProcessGone(view: android.webkit.WebView) {
+    fun handleRenderProcessGone(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail? = null) {
         val tab = tabs.firstOrNull { it.webView === view }
         if (tab == null) {
             // 对不上任何标签：只卸下并销毁这个 view，绝不改当前标签里还活着的 WebView
@@ -1601,6 +1635,12 @@ fun BrowserScreen(
             return
         }
         val now = System.currentTimeMillis()
+        // 0.3.21：区分真崩溃与被系统杀掉（didCrash()==false 是系统因内存不足杀掉渲染进程，
+        // 快速上滑时最容易发生）。被杀时不自动重载——自动重载会让页面回到顶部、表单丢失，
+        // 看起来就像「上滑自动重新加载」；改为显示恢复界面、等用户点重新加载。
+        val didCrash = detail?.didCrash() ?: true
+        val crashedRecently = tab.lastRenderCrashAt != null && now - tab.lastRenderCrashAt!! < com.seleneling.browser.crash.RenderProcessRecovery.LOOP_WINDOW_MS
+        android.util.Log.d("Luoyue", "render process gone tab=${tab.id} didCrash=$didCrash crashedInLast8s=$crashedRecently")
         val decision = com.seleneling.browser.crash.RenderProcessRecovery.decide(
             matched = com.seleneling.browser.crash.RenderProcessRecovery.MatchedTab(
                 id = tab.id,
@@ -1610,6 +1650,7 @@ fun BrowserScreen(
             ),
             now = now,
             lastCrashAtMs = tab.lastRenderCrashAt,
+            didCrash = didCrash,
         )
         tab.lastRenderCrashAt = now
         tab.navCover = tab.navCover.onRenderProcessGone()
@@ -1629,6 +1670,8 @@ fun BrowserScreen(
                 runCatching { fresh.loadUrl(decision.recoveryUrl) }
             }
             tab.renderCrashed = false
+            // 0.3.21：真崩溃自动重载时给用户一个轻提示（否则页面突然回到顶部、原因不明）。
+            toast(context, "页面崩溃，已自动重新加载")
         }
         if (tab.id == activeId) webSnapshot = null
         reportWebViews()
@@ -1744,7 +1787,7 @@ fun BrowserScreen(
         return result
     }
 
-    laterRenderGone[0] = { handleRenderProcessGone(it) }
+    laterRenderGone[0] = { view, detail -> handleRenderProcessGone(view, detail) }
     laterDispatch[0] = { dispatchCapsule(it) }
 
     fun openDownloadFile(item: DownloadItem) {
@@ -2341,8 +2384,13 @@ fun BrowserScreen(
                                     frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                                     finder.attach()
                                 }
+                                val wasVisible = view.visibility == View.VISIBLE
                                 view.visibility = if (webVisible) View.VISIBLE else View.INVISIBLE
-                                if (webVisible && newlyAttached) {
+                                // 0.3.21：INVISIBLE→VISIBLE 翻转时即使已附着也要重绘——
+                                // 从主页 / 概览 / 路由返回时 WebView 早已附着，旧代码只在 newlyAttached
+                                // 时发 invalidate；缓存页的 commit 可能在重组前就到达，发在不可见
+                                // view 上的 invalidate 等于白发，翻转为可见后又没人再发一次，页面就一直空白。
+                                if (webVisible && (newlyAttached || !wasVisible)) {
                                     runCatching { view.onResume() }
                                     view.invalidate()
                                     view.postInvalidateOnAnimation()
@@ -2379,8 +2427,39 @@ fun BrowserScreen(
                             tab.navCover = tab.navCover.tick(android.os.SystemClock.uptimeMillis())
                         }
                     }
+                    // 0.3.21：visual-ready 漏信号兜底已揭开盖板（NavCover.tick 置 visualMissed）——
+                    // 先强制重绘，再申请一次视觉状态回调确认内容是否真画出来了：1 秒内到 = 只是
+                    // 回调漏了，内容已在，不重载；1 秒内不到 = 页面仍空白，按 Chromium 已知
+                    // workaround 重载一次（NavCover.markReloadAttempted 保证只重载一次）。
+                    LaunchedEffect(tab.id, tab.navCover.visualMissed) {
+                        if (!tab.navCover.visualMissed) return@LaunchedEffect
+                        val view = tab.webView ?: return@LaunchedEffect
+                        view.invalidate()
+                        view.postInvalidateOnAnimation()
+                        val painted = runCatching {
+                            kotlinx.coroutines.withTimeoutOrNull(1_000L) {
+                                kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+                                    view.postVisualStateCallback(
+                                        android.os.SystemClock.uptimeMillis(),
+                                        object : android.webkit.WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) {
+                                                if (cont.isActive) cont.resumeWith(Result.success(true))
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }.getOrNull() ?: false
+                        if (painted) {
+                            tab.navCover = tab.navCover.clearVisualMissed()
+                        } else if (!tab.navCover.reloadAttempted) {
+                            tab.navCover = tab.navCover.markReloadAttempted()
+                            reloadIn(tab)
+                        }
+                    }
                     // 0.3.20：首帧未提交时进度条不消失（停在最后一格）；进度长时间不动时切不定态。
-                    val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress, tab.navCover.committed)
+                    // 0.3.21：门改成 visualReady——内容真正可画之前进度条不消失。
+                    val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress, tab.navCover.visualReady)
                     if (barProgress != null && webVisible && !tab.renderCrashed) {
                         if (progressStalled) {
                             // 正在等待响应：不定态进度条。
@@ -2958,6 +3037,8 @@ fun BrowserScreen(
                             ),
                             includeTranslateCell = true,
                             translating = tabTranslateStates[tab.id]?.active == true,
+                            // 0.3.21：与 onAddBookmark 同一口径（findByUrl 精确匹配），菜单打开时实时查
+                            isBookmarked = bookmarkRepo.findByUrl(currentUrl) != null,
                         ),
                         MainMenuActions(
                             onIncognito = {
@@ -2984,8 +3065,12 @@ fun BrowserScreen(
                             onFindInPage = { sheet = null; showFind = true; finder.attach() },
                             onAddBookmark = {
                                 sheet = null
-                                if (bookmarkRepo.findByUrl(currentUrl) != null) toast(context, "已在收藏中")
-                                else bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.add(
+                                // 0.3.21：已收藏时点菜单取消书签，否则打开编辑器新增；与菜单显示同一口径
+                                val existing = bookmarkRepo.findByUrl(currentUrl)
+                                if (existing != null) {
+                                    bookmarkRepo.remove(existing.id)
+                                    toast(context, "已取消书签")
+                                } else bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.add(
                                     pageTitle, currentUrl, isFavorite = true,
                                 )
                             },

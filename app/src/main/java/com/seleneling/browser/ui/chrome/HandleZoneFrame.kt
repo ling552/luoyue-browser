@@ -101,7 +101,11 @@ class HandleZoneFrame(context: Context) : FrameLayout(context) {
                 }
             }
             MotionEvent.ACTION_UP -> {
-                val fire = pullLocked && armed && canPull()
+                // 0.3.21：松手时净位移向上（手指最终落点在起手点上方）绝不触发刷新——
+                // 快速甩动时 MOVE 事件可能被合并，armed 还停留在上一次下拉的位置，
+                // 只靠 armed 会把「先下拉再甩回上方」的松手误判成刷新。
+                val netDy = ev.y - startY
+                val fire = pullLocked && armed && netDy >= 0f && canPull()
                 val wasLocked = pullLocked
                 tracking = false
                 pullLocked = false

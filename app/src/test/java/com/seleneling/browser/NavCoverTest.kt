@@ -21,13 +21,15 @@ class NavCoverTest {
         c = c.onCommitVisible(); assertTrue(c.covering)
         c = c.onMainFrameError(); assertTrue(c.covering)
         c = c.onPageStarted(1_500); assertTrue(c.covering); assertFalse(c.awaitingStart)
-        c = c.onCommitVisible(); assertFalse(c.covering)
+        // 0.3.21：commit 不再揭开，visual-ready 才揭开
+        c = c.onCommitVisible(); assertTrue(c.covering); assertTrue(c.committed)
+        c = c.onVisualStateReady(); assertFalse(c.covering)
     }
 
     @Test fun pageInitiatedNavigationCoversAtPageStarted() {
         var c = NavCover().onPageStarted(10)
         assertTrue(c.covering)
-        c = c.onCommitVisible()
+        c = c.onVisualStateReady()
         assertFalse(c.covering)
     }
 
@@ -53,7 +55,7 @@ class NavCoverTest {
         c = c.tick(200 + NavCover.HISTORY_MISS_MS)
         assertTrue("超时视为缓存未命中，盖上", c.covering)
         assertFalse(c.waitingHistoryCommit)
-        c = c.onCommitVisible()
+        c = c.onVisualStateReady()
         assertFalse(c.covering)
     }
 
@@ -82,8 +84,13 @@ class NavCoverTest {
         assertFalse(c.waitingHistoryCommit)
     }
 
-    @Test fun commitVisibleRemovesCover() {
-        assertFalse(covered().onCommitVisible().covering)
+    // 0.3.21：commit 只保证旧页不再被画，不代表新页内容已画好——只记 committed，不揭开；
+    // 揭开只由 visual-ready 做。
+    @Test fun commitVisibleAloneDoesNotUncover() {
+        val c = covered().onCommitVisible()
+        assertTrue("commit 到达也不揭开，等 visual-ready", c.covering)
+        assertTrue(c.committed)
+        assertFalse(c.onVisualStateReady().covering)
     }
 
     @Test fun mainFrameErrorRemovesCover() {
@@ -104,43 +111,54 @@ class NavCoverTest {
     @Test fun pageFinishedRemovesCoverAfterStart() {
         // 0.3.19：正常导航下首帧未提交时，完成事件不揭开——慢网页资源跑完但首帧
         // 还没提交，揭开会露出白底 WebView；首帧提交后再完成才揭开。
+        // 0.3.21：完成事件本身永远不揭开——揭开只由 visual-ready 做；commit 只记数。
         assertTrue(covered().onPageFinished().covering)
-        assertFalse(covered().onCommitVisible().onPageFinished().covering)
+        assertFalse(covered().onCommitVisible().onVisualStateReady().onPageFinished().covering)
         assertTrue(NavCover().beginLoad(0).onPageFinished().covering)
     }
 
     // 0.3.19：慢网页——进度 100% 但首帧未提交时仍盖住，等 onCommitVisible 再揭开。
-    @Test fun slowPageProgressHundredKeepsCoverUntilCommitVisible() {
+    // 0.3.21：等 visual-ready 再揭开；commit 只记 committed，不揭开。
+    @Test fun slowPageProgressHundredKeepsCoverUntilVisualReady() {
         var c = covered()
         c = c.onProgress(1.0f)
-        assertTrue("慢网页进度 100% 但首帧未提交时仍盖住", c.covering)
+        assertTrue("慢网页进度 100% 但内容未画好时仍盖住", c.covering)
         assertTrue(c.progressDone)
         c = c.onCommitVisible()
-        assertFalse(c.covering)
+        assertTrue("commit 到达也不揭开", c.covering)
         assertTrue(c.committed)
+        c = c.onVisualStateReady()
+        assertFalse(c.covering)
+        assertTrue(c.visualReady)
     }
 
     // 0.3.19：慢网页——完成事件先于首帧提交时仍盖住，等 onCommitVisible 再揭开。
-    @Test fun slowPageFinishBeforeCommitKeepsCoverUntilCommitVisible() {
+    // 0.3.21：等 visual-ready 再揭开。
+    @Test fun slowPageFinishBeforeCommitKeepsCoverUntilVisualReady() {
         var c = covered()
         c = c.onPageFinished()
-        assertTrue("慢网页完成事件先于首帧提交时仍盖住", c.covering)
+        assertTrue("慢网页完成事件先于内容画好时仍盖住", c.covering)
         c = c.onCommitVisible()
+        assertTrue("commit 到达也不揭开", c.covering)
+        c = c.onVisualStateReady()
         assertFalse(c.covering)
     }
 
     // 0.3.20：慢网页 + 漏掉 onPageStarted——进度 100% 与完成事件都先于首帧提交时仍盖住，
     // 等 onPageCommitVisible 再揭开（0.3.19 的慢网页测试只覆盖已 onPageStarted 的场景）。
-    @Test fun missedPageStartedSlowPageKeepsCoverUntilCommitVisible() {
+    // 0.3.21：等 visual-ready 再揭开。
+    @Test fun missedPageStartedSlowPageKeepsCoverUntilVisualReady() {
         var c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
         c = c.onProgress(1.0f, "https://b.com/")
-        assertTrue("慢网页进度 100% 但首帧未提交时仍盖住", c.covering)
+        assertTrue("慢网页进度 100% 但内容未画好时仍盖住", c.covering)
         assertTrue(c.progressDone)
         c = c.onPageFinished("https://b.com/")
-        assertTrue("慢网页完成事件先于首帧提交时仍盖住", c.covering)
+        assertTrue("慢网页完成事件先于内容画好时仍盖住", c.covering)
         c = c.onCommitVisible("https://b.com/")
+        assertTrue("commit 到达也不揭开", c.covering)
+        c = c.onVisualStateReady()
         assertFalse(c.covering)
-        assertTrue(c.committed)
+        assertTrue(c.visualReady)
     }
 
     @Test fun renderProcessGoneRemovesCover() {
@@ -178,11 +196,11 @@ class NavCoverTest {
         assertEquals(0.08f, NavCover.shownProgress(true, 1f)!!, 0f)
         assertEquals(0.4f, NavCover.shownProgress(true, 0.4f)!!, 0f)
         assertNull(NavCover.shownProgress(false, 1f))
-        // 0.3.20：资源跑完但首帧未提交时，进度条停在最后一格，别消失
-        assertEquals(0.99f, NavCover.shownProgress(false, 1f, committed = false)!!, 0f)
-        assertEquals(0.99f, NavCover.shownProgress(true, 1f, committed = false)!!, 0f)
-        assertNull(NavCover.shownProgress(false, 1f, committed = true))
-        assertNull(NavCover.shownProgress(false, 0f, committed = false))
+        // 0.3.20：资源跑完但内容未画好时，进度条停在最后一格，别消失
+        assertEquals(0.99f, NavCover.shownProgress(false, 1f, visualReady = false)!!, 0f)
+        assertEquals(0.99f, NavCover.shownProgress(true, 1f, visualReady = false)!!, 0f)
+        assertNull(NavCover.shownProgress(false, 1f, visualReady = true))
+        assertNull(NavCover.shownProgress(false, 0f, visualReady = false))
     }
 
     @Test fun sameDocumentNavigationDoesNotCoverAndVisitedHistoryAbortsAwaitingStart() {
@@ -203,7 +221,7 @@ class NavCoverTest {
         assertTrue(real.onVisitedHistory("https://b.com/").covering)
         // commit 在 awaitingStart 时也不揭（等真正开始或 visited history）
         assertTrue(NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/").onCommitVisible().covering)
-        assertFalse(NavCover().beginLoad(0).onPageStarted(1).onCommitVisible().covering)
+        assertFalse(NavCover().beginLoad(0).onPageStarted(1).onVisualStateReady().covering)
     }
 
     @Test fun visitedHistoryUncoversOnlyFragmentChangeNotPushState() {
@@ -233,23 +251,25 @@ class NavCoverTest {
 
     // 0.3.20：真机漏掉 onPageStarted 时，完成事件也不直接揭开——首帧未提交时仍盖住，
     // 等 onPageCommitVisible（目标页首帧提交）再揭开。0.3.16 的地址兜底不再单独揭开。
-    @Test fun missedPageStartedTargetFinishUncovers() {
+    // 0.3.21：等 visual-ready 再揭开；commit 只记数。
+    @Test fun missedPageStartedTargetFinishStaysCoveredUntilVisualReady() {
         val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
         assertTrue(c.awaitingStart)
         assertTrue(c.onPageFinished("https://b.com/").covering)
         assertTrue(c.onPageFinished("https://b.com/#top").covering)
-        assertFalse(c.onPageFinished("https://b.com/").onCommitVisible("https://b.com/").covering)
+        assertFalse(c.onPageFinished("https://b.com/").onVisualStateReady().covering)
     }
 
     // 0.3.20：真机漏掉 onPageStarted 且本次进度已到 100% 时，完成事件也不直接揭开——
     // 首帧未提交时仍盖住（慢网页进度 100% 但首帧未提交，揭开会露出白底）；首帧提交后才揭开。
-    @Test fun missedPageStartedProgressDoneUncoversOnStaleLookingFinish() {
+    // 0.3.21：等 visual-ready 再揭开。
+    @Test fun missedPageStartedProgressDoneStaysCoveredUntilVisualReady() {
         val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
             .onProgress(0.99f, null)
         assertTrue(c.progressDone)
         assertTrue(c.covering)
         assertTrue(c.onPageFinished("https://a.com/p").covering)
-        assertFalse(c.onPageFinished("https://a.com/p").onCommitVisible("https://b.com/").covering)
+        assertFalse(c.onPageFinished("https://a.com/p").onVisualStateReady().covering)
     }
 
     // 0.3.16：上面两条兜底不得误揭旧页残留——进度未到 100% 时，旧页的 finish 仍要盖住。
@@ -260,24 +280,28 @@ class NavCoverTest {
         assertTrue(c.onPageFinished("https://a.com/p").awaitingStart)
     }
 
-    // 0.3.16：真机漏掉 onPageStarted 时，目标页首帧提交 → 揭开；旧页首帧提交 → 继续盖。
-    @Test fun missedPageStartedCommitVisibleUsesUrl() {
+    // 0.3.16：真机漏掉 onPageStarted 时，目标页首帧提交 → 记 committed；旧页首帧提交 → 不记。
+    // 0.3.21：commit 只记数，不揭开。
+    @Test fun missedPageStartedCommitVisibleMarksCommittedByUrl() {
         val load = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
-        assertFalse(load.onCommitVisible("https://b.com/").covering)
+        assertTrue(load.onCommitVisible("https://b.com/").committed)
+        assertTrue(load.onCommitVisible("https://b.com/").covering)
+        assertFalse(load.onCommitVisible("https://a.com/p").committed)
         assertTrue(load.onCommitVisible("https://a.com/p").covering)
-        assertTrue(load.onCommitVisible().covering)
-        assertFalse(load.onCommitVisible("https://c.com/other").covering)
+        assertFalse(load.onCommitVisible().committed)
+        assertTrue(load.onCommitVisible("https://c.com/other").committed)
     }
 
     // 0.3.20：进度到 100% 也不直接揭开——只代表资源跑完，不代表首帧已提交；首帧未提交
     // 时只记 progressDone，等 onPageCommitVisible 再揭开。进度 99% 但地址仍是旧页时
     // 同样只记进度不揭开。
-    @Test fun missedPageStartedProgressToOneHundredUncovers() {
+    // 0.3.21：等 visual-ready 再揭开。
+    @Test fun missedPageStartedProgressToOneHundredStaysCoveredUntilVisualReady() {
         val load = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
         assertTrue(load.onProgress(1.0f, "https://b.com/").covering)
         assertTrue(load.onProgress(1.0f, "https://a.com/p").covering)
         assertTrue(load.onProgress(1.0f, "https://b.com/").progressDone)
-        assertFalse(load.onProgress(1.0f, "https://b.com/").onCommitVisible("https://b.com/").covering)
+        assertFalse(load.onProgress(1.0f, "https://b.com/").onVisualStateReady().covering)
         val still = load.onProgress(0.99f, "https://a.com/p")
         assertTrue(still.covering)
         assertTrue(still.progressDone)
@@ -286,11 +310,12 @@ class NavCoverTest {
 
     // 0.3.20：目标页重定向回旧页地址——完成地址是旧页、WebView 当前地址也是旧页时，
     // 完成事件也不直接揭开，首帧未提交时仍盖住；首帧提交（提交地址与当前地址一致）才揭开。
-    @Test fun missedPageStartedRedirectFinishWithCurrentUrlUncovers() {
+    // 0.3.21：等 visual-ready 再揭开。
+    @Test fun missedPageStartedRedirectFinishStaysCoveredUntilVisualReady() {
         val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
         assertTrue(c.onPageFinished("https://a.com/p", "https://a.com/p").covering)
         assertTrue(c.onPageFinished("https://a.com/p/", "https://a.com/p").covering)
-        assertFalse(c.onPageFinished("https://a.com/p", "https://a.com/p").onCommitVisible("https://a.com/p", "https://a.com/p").covering)
+        assertFalse(c.onPageFinished("https://a.com/p", "https://a.com/p").onVisualStateReady().covering)
     }
 
     // 0.3.17：上面一条不得误揭旧页残留——完成地址是旧页，但 WebView 当前地址已是新页 → 继续盖。
@@ -302,21 +327,104 @@ class NavCoverTest {
 
     // 0.3.20：完成地址拿不到、但本次进度已到 100% 时也不直接揭开——首帧未提交时仍盖住，
     // 等 onPageCommitVisible 再揭开；进度未到时同样继续等。
-    @Test fun missedPageStartedFinishNullUrlWithProgressDoneUncovers() {
+    // 0.3.21：等 visual-ready 再揭开。
+    @Test fun missedPageStartedFinishNullUrlStaysCoveredUntilVisualReady() {
         val c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
             .onProgress(0.99f, null)
         assertTrue(c.progressDone)
         assertTrue(c.covering)
         assertTrue(c.onPageFinished(null).covering)
-        assertFalse(c.onPageFinished(null).onCommitVisible("https://b.com/").covering)
+        assertFalse(c.onPageFinished(null).onVisualStateReady().covering)
         val noProgress = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
         assertTrue(noProgress.onPageFinished(null).covering)
     }
 
-    // 0.3.17：提交的就是当前正显示的文档（重定向回旧页）→ 揭开；旧页残留的提交、当前地址已是新页 → 继续盖。
-    @Test fun missedPageStartedCommitVisibleWithCurrentUrlUncovers() {
+    // 0.3.17：提交的就是当前正显示的文档（重定向回旧页）→ 记 committed；旧页残留的提交、
+    // 当前地址已是新页 → 不记。0.3.21：commit 只记数，不揭开。
+    @Test fun missedPageStartedCommitVisibleWithCurrentUrlMarksCommitted() {
         val load = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
-        assertFalse(load.onCommitVisible("https://a.com/p", "https://a.com/p").covering)
+        assertTrue(load.onCommitVisible("https://a.com/p", "https://a.com/p").committed)
+        assertTrue(load.onCommitVisible("https://a.com/p", "https://a.com/p").covering)
+        assertFalse(load.onCommitVisible("https://a.com/p", "https://b.com/").committed)
         assertTrue(load.onCommitVisible("https://a.com/p", "https://b.com/").covering)
+    }
+
+    // —— 0.3.21：visual-ready 门控与漏信号兜底 ——
+
+    // 0.99 分支不再揭开：进度在 [0.99, 1.0) 只记 progressDone，等 visual-ready。
+    @Test fun progress99DoesNotUncoverWithoutVisualReady() {
+        val c = covered().onProgress(0.99f)
+        assertTrue(c.covering)
+        assertTrue(c.progressDone)
+        assertFalse(c.onVisualStateReady().covering)
+    }
+
+    // 完成 + 进度 100% 后 2.5 秒内无 visual-ready：不立即揭开，宽限到了才兜底揭开并置 visualMissed。
+    @Test fun finishAndFullProgressWithoutVisualReadyGraceThenFallbackUncovers() {
+        var c = covered(now = 0L)
+        c = c.onProgress(1.0f, null, now = 100L)
+        assertTrue(c.progressDone)
+        c = c.onPageFinished(null, null, now = 200L)
+        assertTrue("完成 + 100% 后 2.5 秒内仍盖住", c.covering)
+        assertEquals(200L, c.finishedAt)
+        c = c.tick(200L + NavCover.VISUAL_MISS_MS - 1)
+        assertTrue("宽限未到仍盖住", c.covering)
+        assertFalse(c.visualMissed)
+        c = c.tick(200L + NavCover.VISUAL_MISS_MS)
+        assertFalse("宽限到了兜底揭开", c.covering)
+        assertTrue(c.visualMissed)
+        // 兜底只触发一次：再 tick 不重复置标记
+        val again = c.tick(200L + NavCover.VISUAL_MISS_MS + 5_000L)
+        assertTrue(again.visualMissed)
+        assertFalse(again.covering)
+    }
+
+    // 兜底重载只做一次：markReloadAttempted 后，同一导航不再触发兜底；新导航重新获得一次机会。
+    @Test fun visualMissReloadOnlyOncePerNavigation() {
+        var c = covered(now = 0L)
+            .onProgress(1.0f, null, now = 100L)
+            .onPageFinished(null, null, now = 200L)
+            .tick(200L + NavCover.VISUAL_MISS_MS)
+        assertTrue(c.visualMissed)
+        c = c.markReloadAttempted()
+        assertFalse(c.visualMissed)
+        assertTrue(c.reloadAttempted)
+        // 新导航：beginLoad 重置 reloadAttempted
+        val next = c.beginLoad(10_000L)
+        assertFalse(next.reloadAttempted)
+        assertFalse(next.visualMissed)
+    }
+
+    // onPageStarted 漏掉时，完成 + 100% 同样能武装兜底计时（Chromium 漏信号的主战场）。
+    @Test fun missedPageStartedFinishArmsVisualMissFallback() {
+        var c = NavCover().beginLoad(0, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+        c = c.onProgress(1.0f, "https://b.com/", now = 100L)
+        // 旧页残留的完成不武装兜底
+        assertEquals(0L, c.onPageFinished("https://a.com/p").finishedAt)
+        c = c.onPageFinished("https://b.com/", "https://b.com/", now = 200L)
+        assertEquals(200L, c.finishedAt)
+        assertTrue(c.tick(200L + NavCover.VISUAL_MISS_MS - 1).covering)
+        val missed = c.tick(200L + NavCover.VISUAL_MISS_MS)
+        assertFalse(missed.covering)
+        assertTrue(missed.visualMissed)
+    }
+
+    // visual-ready 到达后，前进 / 后退的缓存等待也清掉（否则 150ms 后误盖）。
+    @Test fun visualReadyClearsWaitingHistoryCommit() {
+        var c = NavCover().expect(NavIntent.HISTORY, 0).onPageStarted(10)
+        assertTrue(c.waitingHistoryCommit)
+        c = c.onVisualStateReady()
+        assertFalse(c.waitingHistoryCommit)
+        assertFalse(c.tick(10 + NavCover.HISTORY_MISS_MS).covering)
+    }
+
+    // 兜底轮询不晚于宽限：nextPollDelay 按 visual-miss 剩余时间算。
+    @Test fun visualMissPollDelayFollowsGraceDeadline() {
+        val c = covered(now = 0L)
+            .onProgress(1.0f, null, now = 100L)
+            .onPageFinished(null, null, now = 200L)
+        assertEquals(1_000L, c.nextPollDelay(700L)) // 剩余 2000ms，但轮询间隔最多 1 秒
+        assertEquals(700L, c.nextPollDelay(2_000L))
+        assertEquals(1L, c.nextPollDelay(200L + NavCover.VISUAL_MISS_MS - 1))
     }
 }

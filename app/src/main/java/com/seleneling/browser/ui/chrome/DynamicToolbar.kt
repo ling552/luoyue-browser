@@ -113,6 +113,17 @@ internal fun shouldPerformCapsuleAction(action: CapsuleAction, canPullRefresh: (
     action != CapsuleAction.REFRESH || canPullRefresh()
 
 /**
+ * 0.3.21：胶囊松手时的手势判定（onDragEnd 的调用点硬门）。
+ * 净位移以上滑为主（dy < 0 且竖直分量不小于水平分量）时直接返回 null，不执行任何动作——
+ * 快速上滑绝不走刷新。注意不是「dy < 0 就全拦」：横滑后退 / 前进时手指常带一点上漂，
+ * 那种以水平为主的位移仍按原判定走，否则左右滑会被误杀。
+ */
+internal fun capsuleDragEndKind(total: Pair<Float, Float>, thresholdPx: Float, pullOk: Boolean, dp: Float): com.seleneling.browser.settings.CapsuleGesture? {
+    if (total.second < 0f && -total.second >= kotlin.math.abs(total.first)) return null
+    return IslandGestures.kind(total.first, total.second, thresholdPx, pullOk, dp)
+}
+
+/**
  * 灵动工具栏配色（收起胶囊和展开条共用）。零的定稿：跟随主题——浅色主题是浅色胶囊、深色主题是深色胶囊、
  * 玻璃开启时是玻璃；可在设置「灵动工具栏样式」里单独固定为浅色 / 深色。浅色主题下默认绝不出现深色胶囊。
  */
@@ -489,7 +500,8 @@ fun DynamicToolbarPill(
                 pullOk = IslandGestures.pullAllowedFrom(hitTopRef[0] + at.y, systemZonePx)
             },
             onDragEnd = {
-                val kind = IslandGestures.kind(total.first, total.second, thresholdPx, pullOk, dp)
+                // 0.3.21：上滑硬门（见 capsuleDragEndKind）——净位移向上时不执行任何动作。
+                val kind = capsuleDragEndKind(total, thresholdPx, pullOk, dp)
                 if (kind != null) {
                     val action = current.mapping.action(kind)
                     // 0.3.20：胶囊下拉刷新也要页面在顶部（与把手区同门）；页面不在顶部时

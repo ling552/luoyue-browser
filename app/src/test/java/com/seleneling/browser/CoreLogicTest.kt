@@ -108,6 +108,40 @@ class CoreLogicTest {
         assertEquals(setOf("站点防护", "页内查找", "添加书签", "分享", "复制链接", "刷新", "全屏", "保存网页", "添加到主屏"), disabled)
     }
 
+    // 0.3.21 问题 4：已收藏时菜单书签格显示「取消书签」，蓝底 Toggle(true) + 填充星形。
+    @Test fun bookmarkedMenuCellShowsCancelBookmark() {
+        val cells = mainMenuCells(
+            MainMenuState(isIncognito = false, desktopMode = true, siteProtection = true, hasPage = true, isBookmarked = true),
+            MainMenuActions(),
+        )
+        assertEquals(20, cells.size)
+        val cell = cells[6]
+        assertEquals("取消书签", cell.label)
+        assertEquals(MenuCellKind.Toggle(true), cell.kind)
+        assertEquals(com.seleneling.browser.ui.icons.LyIcons.StarFilled, cell.icon)
+        assertTrue(cell.enabled)
+        // 图标仍各不相同
+        assertEquals(20, cells.map { it.icon }.toSet().size)
+        // 其余 label 顺序不变
+        assertEquals(
+            listOf(
+                "隐身窗口", "电脑模式", "站点防护", "夜间模式", "无图模式",
+                "页内查找", "取消书签", "分享", "复制链接", "刷新",
+                "全屏", "文字大小", "保存网页", "添加到主屏", "脚本管理",
+                "书签", "历史记录", "下载", "设置", "退出",
+            ),
+            cells.map { it.label },
+        )
+    }
+
+    // 0.3.21 问题 4：无页面时已收藏态的禁用项是「取消书签」而非「添加书签」。
+    @Test fun bookmarkedMenuCellDisabledWithoutPage() {
+        val cells = mainMenuCells(MainMenuState(false, false, false, hasPage = false, isBookmarked = true), MainMenuActions())
+        val disabled = cells.filter { !it.enabled }.map { it.label }.toSet()
+        assertEquals(setOf("站点防护", "页内查找", "取消书签", "分享", "复制链接", "刷新", "全屏", "保存网页", "添加到主屏"), disabled)
+        assertTrue(cells.none { it.label == "添加书签" })
+    }
+
     @Test fun menuActionsAreWiredToTheRightCells() {
         val hits = mutableListOf<String>()
         val cells = mainMenuCells(

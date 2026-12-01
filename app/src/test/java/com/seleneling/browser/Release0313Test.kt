@@ -141,12 +141,13 @@ class Release0313Test {
         // 旧文档自己的完成不揭开
         assertTrue(c.onPageFinished("https://old.example.com/").covering)
         // 0.3.20：新文档完成即使漏了 onPageStarted，首帧未提交时也不揭开（等 onPageCommitVisible）。
+        // 0.3.21：等 visual-ready 再揭开；commit 只记数。
         assertTrue(c.onPageFinished("https://new.example.com/").covering)
         // 进度 100% 且地址切到新文档时，首帧未提交也不揭开
         assertTrue(c.onProgress(1f, "https://new.example.com/").covering)
         assertTrue(c.onProgress(0.8f, "https://new.example.com/").covering)
-        // 首帧提交后揭开
-        assertFalse(c.onPageFinished("https://new.example.com/").onCommitVisible("https://new.example.com/").covering)
+        // 视觉状态就绪后揭开
+        assertFalse(c.onPageFinished("https://new.example.com/").onVisualStateReady().covering)
 
         val tab = BrowserTab(isIncognito = false)
         assertNull(tab.deferredLoadUrl)

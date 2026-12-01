@@ -22,7 +22,7 @@ enum class SearchEngine(
     BING("必应", "https://www.bing.com/search?q=%s", "https://www.bing.com/", "https://www.bing.com/osjson.aspx?query=%s"),
     GOOGLE("谷歌", "https://www.google.com/search?q=%s", "https://www.google.com/", "https://suggestqueries.google.com/complete/search?client=firefox&q=%s"),
     SOGOU("搜狗", "https://www.sogou.com/web?query=%s", "https://www.sogou.com/", "https://www.sogou.com/suggnew/ajajjson?type=web&key=%s"),
-    SO360("360 搜索", "https://www.so.com/s?q=%s", "https://www.so.com/", "https://sug.so.360.cn/suggest?encodein=utf-8&encodeout=utf-8&format=json&word=%s"),
+    SO360("360", "https://www.so.com/s?q=%s", "https://www.so.com/", "https://sug.so.360.cn/suggest?encodein=utf-8&encodeout=utf-8&format=json&word=%s"),
     QUARK("夸克", "https://quark.sm.cn/s?q=%s", "https://quark.sm.cn/", "https://sugs.m.sm.cn/web?t=w&q=%s"),
     DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s", "https://duckduckgo.com/", "https://duckduckgo.com/ac/?q=%s&type=list"),
     YANDEX("Yandex", "https://yandex.com/search/?text=%s", "https://yandex.com/", "https://suggest.yandex.com/suggest-ff.cgi?part=%s"),
@@ -386,6 +386,13 @@ data class BrowserSettings(
     /** 更换默认引擎：新默认置顶且固定勾选，超出格子的从末尾去掉。 */
     fun withDefaultEngine(engine: SearchEngine): BrowserSettings =
         copy(searchEngine = engine, quickSwitchEngines = com.seleneling.browser.search.QuickSwitch.promoteDefault(quickSwitchEngines, engine))
+
+    /**
+     * 快捷切换引擎：新默认与旧默认在存储列表里互换位置（QuickSwitch.switchTo），
+     * 不是置顶；当前引擎是自定义时只改默认、不互换。
+     */
+    fun withQuickEngine(engine: SearchEngine): BrowserSettings =
+        copy(searchEngine = engine, quickSwitchEngines = com.seleneling.browser.search.QuickSwitch.switchTo(quickSwitchEngines, searchEngine, engine))
 
     /** 设置里显示/选中的工具栏选项。 */
     val toolbarChoice: ToolbarChoice

@@ -42,7 +42,10 @@ object WebContentPrefsApplier {
         s.loadsImagesAutomatically = !prefs.noImages
         s.textZoom = prefs.textZoom
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, prefs.nightMode)
+            // 0.3.21：特性检查在个别 WebView APK 上会谎报支持、调用时抛
+            // UnsupportedOperationException（Robolectric 下必现）。变暗只是优化，
+            // 失败就走下面的 CSS 兜底，绝不能因此建不出 WebView。
+            runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, prefs.nightMode) }
         }
         applyNightCss(view, prefs.nightMode)
     }

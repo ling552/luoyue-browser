@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -60,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -483,6 +485,26 @@ fun HistoryPage(
     var confirmClear by remember { mutableStateOf(false) }
     val filtered = remember(items, query) { HistoryGrouping.filter(items, query) }
     val groups = remember(filtered, now) { HistoryGrouping.group(filtered, now) }
+    // 0.3.21 问题 5：悬浮日期要知道第一个可见项属于哪个分组，把 listState 提升到本页持有。
+    val listState = rememberLazyListState()
+    // 当前分组的 label：只在列表可滚动时显示（短列表不显示）；groups 为空时不显示。
+    // 每组占 1 个 header item + N 个 row item，另有末尾 1 个让位 item。
+    val floatingDate by remember(groups) {
+        derivedStateOf {
+            if (!listState.canScrollForward && !listState.canScrollBackward) null
+            else {
+                var remaining = listState.firstVisibleItemIndex
+                var found: String? = null
+                for (group in groups) {
+                    val size = 1 + group.entries.size
+                    if (remaining < size) { found = group.label; break }
+                    remaining -= size
+                }
+                // 滚到最底、第一个可见项是末尾让位项时，仍显示最后一组
+                found ?: groups.lastOrNull()?.label
+            }
+        }
+    }
 
     LibraryPage(
         title = "历史",
@@ -501,21 +523,28 @@ fun HistoryPage(
             Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 2.dp),
             undoVisible = undoVisible ?: undoSpace.visible,
         ) {
-            if (groups.isEmpty()) {
-                LibraryEmpty(if (items.isEmpty()) "还没有历史记录" else "没有匹配的历史记录")
-            } else {
-                LibraryList {
-                    groups.forEach { group ->
-                        item(key = "history-day:${group.date}") { HistoryDayHeader(group.label) }
-                        itemsIndexed(group.entries, key = { _, entry -> entry.url }) { index, entry ->
-                            SwipeDeleteRow(onDelete = { deleteEntry(entry.url) }) {
-                                HistoryRow(
-                                    entry = entry,
-                                    showDivider = index < group.entries.lastIndex,
-                                    onClick = { onOpen(entry.url) },
-                                )
+            Box(Modifier.fillMaxSize()) {
+                if (groups.isEmpty()) {
+                    LibraryEmpty(if (items.isEmpty()) "还没有历史记录" else "没有匹配的历史记录")
+                } else {
+                    LibraryList(listState = listState) {
+                        groups.forEach { group ->
+                            item(key = "history-day:${group.date}") { HistoryDayHeader(group.label) }
+                            itemsIndexed(group.entries, key = { _, entry -> entry.url }) { index, entry ->
+                                SwipeDeleteRow(onDelete = { deleteEntry(entry.url) }) {
+                                    HistoryRow(
+                                        entry = entry,
+                                        showDivider = index < group.entries.lastIndex,
+                                        onClick = { onOpen(entry.url) },
+                                    )
+                                }
                             }
                         }
+                    }
+                    // 悬浮日期：左上角、搜索栏下方的小标签，只做显示、不消费触摸
+                    val label = floatingDate
+                    if (label != null) {
+                        HistoryFloatingDate(label, Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 8.dp))
                     }
                 }
             }
@@ -866,12 +895,14 @@ private fun LibraryEmpty(text: String) {
  *  - 长列表：浮动控件安全区 floatingBottomInset()（导航栏 / 手势条 / 刘海，至少 12dp）+ 16dp；
  *  - 撤销条显示时：撤销条上沿 + 8dp。
  * 用末尾项而不是 contentPadding：行是不透明 LySurface（左滑删除需要），玻璃模式下 contentPadding 会露出一截灰色玻璃底。
+ * [listState] 可由调用方传入（0.3.21 历史页悬浮日期需要读第一个可见项），默认内部创建。
  */
+internal const val LIBRARY_LIST_TAG = "library-list"
+
 @Composable
-internal fun LibraryList(content: LazyListScope.() -> Unit) {
+internal fun LibraryList(listState: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     val card = LocalLibraryCard.current
     val density = LocalDensity.current
-    val listState = rememberLazyListState()
     SideEffect { card?.isList = true }
 
     val inset = floatingBottomInset()
@@ -910,7 +941,7 @@ internal fun LibraryList(content: LazyListScope.() -> Unit) {
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 6.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag(LIBRARY_LIST_TAG), state = listState, contentPadding = PaddingValues(top = 6.dp)) {
         content()
         item(key = "library-bottom-inset") {
             Spacer(Modifier.fillMaxWidth().height(tail).background(LySurface))
@@ -961,6 +992,23 @@ private fun HistoryDayHeader(label: String) {
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
     )
+}
+
+/** 历史页悬浮日期（0.3.21 问题 5）：左上角、搜索栏下方的小标签，只做显示、不消费触摸。 */
+internal const val HISTORY_FLOATING_DATE_TAG = "history-floating-date"
+
+@Composable
+private fun HistoryFloatingDate(label: String, modifier: Modifier = Modifier) {
+    // 非玻璃模式下底色用 LyField（比卡片白底略深，芯片看得出托底）；玻璃模式走玻璃填充。
+    GlassSurface(modifier, RoundedCornerShape(12.dp), GlassStyle.Backing, solidColor = LyField, shadow = false) {
+        Text(
+            label,
+            color = LyText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp).testTag(HISTORY_FLOATING_DATE_TAG),
+        )
+    }
 }
 
 @Composable
