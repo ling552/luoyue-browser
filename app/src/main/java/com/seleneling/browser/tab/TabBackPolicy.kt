@@ -72,12 +72,14 @@ object TabBackPolicy {
     /**
      * 在 WebBackForwardList 中向前找最近一条有效的上一页（跳过 about:blank 与连续同址重定向）。
      * 返回应传给 WebView.goBackOrForward(steps) 的负步数；找不到则返回 0。
+     * [minIndex] 为 0.3.22 的会话边界：不得退到该下标之前（从主页打开新页后，
+     * 新页下标即边界，旧会话的页面就此封存）。
      */
-    fun backStepsToPreviousEntry(urls: List<String>, currentIndex: Int): Int {
+    fun backStepsToPreviousEntry(urls: List<String>, currentIndex: Int, minIndex: Int = 0): Int {
         if (currentIndex <= 0 || urls.isEmpty()) return 0
         val cur = urls.getOrNull(currentIndex)?.trim().orEmpty()
         var idx = currentIndex - 1
-        while (idx >= 0) {
+        while (idx >= minIndex) {
             val u = urls[idx].trim()
             if (u.isNotEmpty() && !u.equals("about:blank", ignoreCase = true) && (u != cur || idx == 0)) {
                 return idx - currentIndex
@@ -86,6 +88,29 @@ object TabBackPolicy {
         }
         return 0
     }
+
+    /**
+     * 0.3.22：标签内首次用户导航后清掉 [BrowserTab.openerId]。
+     * 只有「刚打开、还没怎么用」的标签才允许后退到头时关掉并回来源标签；
+     * 一旦用户在该标签里从已提交的页面出发去了新地址（与当前地址不同），
+     * 该标签已独立浏览，后退到头应回主页而非关掉标签。
+     * 首个页面尚未提交（[hasCommittedPage] 为假）时不清除——初始加载、重定向
+     * 不算用户导航；同址重载也不算。
+     */
+    fun shouldClearOpener(
+        openerId: String,
+        hasCommittedPage: Boolean,
+        startedUrl: String?,
+        currentUrl: String,
+    ): Boolean {
+        if (openerId.isBlank() || !hasCommittedPage) return false
+        val started = startedUrl?.trim().orEmpty()
+        if (started.isEmpty() || started.equals("about:blank", ignoreCase = true)) return false
+        return !started.equals(currentUrl.trim(), ignoreCase = true)
+    }
+
+    /** 0.3.22：后退耗尽历史、关掉当前标签回来源标签时的轻提示。 */
+    fun returnToOpenerMessage(openerTitleOrUrl: String): String = "已返回到「$openerTitleOrUrl」"
 }
 
 /**

@@ -52,6 +52,14 @@ class BrowserTab(
     var navCover by mutableStateOf(NavCover())
     /** 从哪个标签点链接打开的；来源已关闭则为空。 */
     var openerId by mutableStateOf(openerId)
+    /**
+     * 0.3.22：从主页发起导航后，新页在 WebView 前进后退栈中的下标（即当前会话的起点）。
+     * 后退不得越过该下标回到主页前的旧页；-1 表示没有待封存的旧会话。
+     * 运行时态，不落盘（见 [toPersisted]）。
+     */
+    var homeBoundaryIndex by mutableStateOf(-1)
+    /** 0.3.22：该标签是否已有页面提交完成（用于判断一次导航是不是“首次用户导航”）。 */
+    var hasCommittedPage: Boolean = false
 
     val hasPage: Boolean get() = url.isNotBlank() && url != "about:blank"
 
@@ -62,6 +70,7 @@ class BrowserTab(
         scrollY = webView?.scrollY ?: 0,
         showHome = showHome,
         openerId = openerId,
+        desktopMode = desktopMode,
     )
 }
 

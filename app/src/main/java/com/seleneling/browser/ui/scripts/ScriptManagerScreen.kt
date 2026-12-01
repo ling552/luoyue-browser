@@ -124,7 +124,6 @@ fun ScriptManagerFlow(onBack: () -> Unit, documentStartSupported: Boolean) {
             onAddFromUrl = { urlDialog = true },
             onPaste = { pasteDialog = true },
             onDelete = { undo = store.delete(it) },
-            onGrant = { id, host, on -> store.setHostGranted(id, host, on) },
         )
     }
 
@@ -215,12 +214,8 @@ fun ScriptListScreen(
     onAddFromUrl: () -> Unit,
     onPaste: () -> Unit,
     onDelete: (String) -> Unit = {},
-    onGrant: (scriptId: String, host: String, granted: Boolean) -> Unit = { _, _, _ -> },
     /** 截图用：让某一行停在「已左滑露出删除」的状态。 */
     revealedId: String? = null,
-    /** 截图用：控制指定脚本的内嵌跨域授权叠卡初始是否展开（默认全部折叠）。 */
-    corsInitiallyExpanded: Boolean = false,
-    expandedCorsScriptIds: Set<String> = emptySet(),
 ) {
     var addSheet by remember { mutableStateOf(false) }
     FullPage("脚本管理", onBack, action = {
@@ -238,19 +233,15 @@ fun ScriptListScreen(
                 Text("当前 WebView 不支持 document-start，脚本会在页面加载完成后运行。", color = LyTextSecondary,
                     fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             }
-            val countLabel = if (scripts.isEmpty()) "已安装 · 0" else "已安装 · ${scripts.size}（跨域授权随各自脚本显示与折叠）"
+            val countLabel = "已安装 · ${scripts.size}"
             Text(countLabel, color = LyTextTertiary, fontSize = 12.sp,
                 modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 8.dp))
             scripts.forEach { s ->
-                val initExpanded = corsInitiallyExpanded || (s.id in expandedCorsScriptIds)
                 SwipeToDeleteRow(initiallyRevealed = s.id == revealedId, onDelete = { onDelete(s.id) }) {
                     ScriptRow(
                         s = s,
-                        defaultAllow = settings.scriptCrossOriginDefaultAllow,
                         onToggle = { onToggle(s.id, it) },
                         onMore = { onOpen(s.id) },
-                        onGrant = { host, granted -> onGrant(s.id, host, granted) },
-                        corsInitiallyExpanded = initExpanded,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -269,7 +260,7 @@ fun ScriptListScreen(
         LyBottomSheet(title = "添加脚本", onDismiss = { addSheet = false }) {
             AddRow(LyIcons.Link, "从网址安装") { addSheet = false; onAddFromUrl() }
             AddRow(LyIcons.Paste, "粘贴代码") { addSheet = false; onPaste() }
-            Text("已声明的 @connect 跨域域名默认开启，可随时在「脚本跨域授权」中按域名开关。只安装你信任的来源。", color = LyTextTertiary, fontSize = 12.sp,
+            Text("已声明的 @connect 跨域域名默认开启，点开脚本详情，可在「跨域授权」里按域名开关。只安装你信任的来源。", color = LyTextTertiary, fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
         }
     }
@@ -284,13 +275,9 @@ private fun ScriptCard(modifier: Modifier = Modifier, content: @Composable () ->
 @Composable
 private fun ScriptRow(
     s: InstalledScript,
-    defaultAllow: Boolean,
     onToggle: (Boolean) -> Unit,
     onMore: () -> Unit,
-    onGrant: (host: String, granted: Boolean) -> Unit,
-    corsInitiallyExpanded: Boolean = false,
 ) {
-    val corsHosts = remember(s.id, s.meta.connects, s.grantedHosts) { scriptCorsHosts(s) }
     ScriptCard {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -306,17 +293,6 @@ private fun ScriptRow(
                     LyIcon(LyIcons.More, "脚本详情与授权", LyTextSecondary, size = 18.dp)
                 }
                 Switch(checked = s.enabled, onCheckedChange = onToggle, colors = lySwitchColors())
-            }
-            if (corsHosts.isNotEmpty()) {
-                Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 14.dp)) {
-                    PerScriptCorsStackCard(
-                        hosts = corsHosts,
-                        grantedHosts = s.grantedHosts,
-                        defaultAllow = defaultAllow,
-                        onGrant = onGrant,
-                        initiallyExpanded = corsInitiallyExpanded,
-                    )
-                }
             }
         }
     }
@@ -378,6 +354,8 @@ fun ScriptDetailScreen(
 ) {
     var addHost by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // 跨域授权默认折叠（域名多时平铺太长，如 Immersive Translate 有 69 条）
+    var corsExpanded by remember { mutableStateOf(false) }
     val meta = script.meta
     val wantsXhr = ScriptGrants.wants(meta.grants, ScriptGrants.GM_XML_HTTP_REQUEST)
     FullPage(meta.name, onBack) {
@@ -389,13 +367,47 @@ fun ScriptDetailScreen(
                 SectionLabel("跨域授权（GM_xmlhttpRequest）")
                 SettingsCard {
                     val hosts = (meta.connects.filter { it != "*" } + script.grantedHosts).distinct()
-                    if (hosts.isEmpty()) EmptyHint("脚本没有声明 @connect 域名")
-                    hosts.forEachIndexed { i, h ->
-                        SettingsSwitchRow(h, h in script.grantedHosts) { onGrant(h, it) }
-                        if (i < hosts.lastIndex) SettingsDivider()
+                    if (hosts.isEmpty()) {
+                        EmptyHint("脚本没有声明 @connect 域名")
+                        SettingsDivider()
+                        ActionRow(LyIcons.Add, "添加授权域名") { addHost = true }
+                    } else if (!corsExpanded) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { corsExpanded = true }.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("跨域授权", color = LyText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                val grantedCount = hosts.count { it in script.grantedHosts }
+                                Text("已授权 $grantedCount/${hosts.size} 个域名 · 点击展开", color = LyTextSecondary, fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 4.dp))
+                            }
+                            Text("展开", color = LyAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("跨域授权（${hosts.size} 条）", color = LyText, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(LyAccent.copy(alpha = 0.14f))
+                                    .clickable { corsExpanded = false }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text("收拢", color = LyAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        hosts.forEachIndexed { i, h ->
+                            SettingsSwitchRow(h, h in script.grantedHosts) { onGrant(h, it) }
+                            if (i < hosts.lastIndex) SettingsDivider()
+                        }
+                        SettingsDivider()
+                        ActionRow(LyIcons.Add, "添加授权域名") { addHost = true }
                     }
-                    SettingsDivider()
-                    ActionRow(LyIcons.Add, "添加授权域名") { addHost = true }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -528,174 +540,6 @@ fun collectScriptCorsEntries(scripts: List<InstalledScript>): List<ScriptCorsEnt
     scripts.forEach { s ->
         scriptCorsHosts(s).forEach { h ->
             add(ScriptCorsEntry(s.id, s.meta.name, h, h in s.grantedHosts))
-        }
-    }
-}
-
-/**
- * 0.3.13（设计稿 68）：单脚本卡片内嵌的跨域授权三层叠卡组件。
- * - 默认折叠态：主卡下方露出 2 层逐级内缩 10dp/20dp、下移 9dp/18dp 的浅蓝/深蓝描边底卡；
- * - 展开态：仅展开该脚本自己的 @connect 域名列表，右上角提供蓝色「收拢」按钮。
- */
-@Composable
-fun PerScriptCorsStackCard(
-    hosts: List<String>,
-    grantedHosts: Set<String>,
-    defaultAllow: Boolean,
-    onGrant: (host: String, granted: Boolean) -> Unit,
-    initiallyExpanded: Boolean = false,
-) {
-    var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
-    val grantedCount = hosts.count { it in grantedHosts }
-    val allGranted = hosts.isNotEmpty() && grantedCount == hosts.size
-    val palette = LocalLyPalette.current
-    val glass = LocalGlass.current.enabled
-    val stackShape = RoundedCornerShape(14.dp)
-    val layerBorder = if (palette.isDark) Color(0xFF3A5680) else Color(0xFFB5D4FF)
-    val frontFill = if (palette.isDark) {
-        if (glass) Color(0xCC1A2438) else Color(0xFF1A2436)
-    } else {
-        if (glass) Color(0xEAF5F9FF) else Color(0xFFFAFCFF)
-    }
-    val layer2Fill = if (palette.isDark) {
-        if (glass) Color(0xB81E2B42) else Color(0xFF1E293B)
-    } else {
-        if (glass) Color(0xDCF2F7FF) else Color(0xFFF2F7FF)
-    }
-    val layer3Fill = if (palette.isDark) {
-        if (glass) Color(0xA8182336) else Color(0xFF182232)
-    } else {
-        if (glass) Color(0xC8E8F2FF) else Color(0xFFE9F2FF)
-    }
-    val expandedFill = if (palette.isDark) {
-        if (glass) Color(0xC8192438) else Color(0xFF182335)
-    } else {
-        if (glass) Color(0xDFF0F7FF) else Color(0xFFF3F8FF)
-    }
-
-    if (!expanded) {
-        Box(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 20.dp)
-                    .offset(y = 18.dp)
-                    .clip(stackShape)
-                    .background(layer3Fill)
-                    .border(1.dp, layerBorder, stackShape),
-            )
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 10.dp)
-                    .offset(y = 9.dp)
-                    .clip(stackShape)
-                    .background(layer2Fill)
-                    .border(1.dp, layerBorder, stackShape),
-            )
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(stackShape)
-                    .background(frontFill)
-                    .border(1.dp, layerBorder, stackShape)
-                    .clickable { expanded = true }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("跨域授权", color = LyText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        if (defaultAllow) {
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                "默认开启",
-                                color = LyAccent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(LyAccent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        "已授权 $grantedCount/${hosts.size} 个域名 · 点击展开",
-                        color = LyTextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                Switch(
-                    checked = allGranted,
-                    onCheckedChange = { enableAll ->
-                        hosts.forEach { h -> onGrant(h, enableAll) }
-                    },
-                    colors = lySwitchColors(),
-                )
-            }
-        }
-    } else {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(stackShape)
-                .background(expandedFill)
-                .border(1.dp, layerBorder, stackShape)
-                .padding(bottom = 4.dp),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "跨域授权（${hosts.size} 条）",
-                    color = LyText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (palette.isDark) Color(0xFF1F324F) else Color.White)
-                        .border(1.dp, layerBorder, RoundedCornerShape(10.dp))
-                        .clickable { expanded = false }
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text("收拢", color = LyAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            hosts.forEach { host ->
-                val granted = host in grantedHosts
-                SettingsDivider()
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onGrant(host, !granted) }
-                        .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(host, color = LyText, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            if (granted) "@connect 已授权" else "@connect 未授权",
-                            color = if (granted) LyAccent else LyTextSecondary,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Switch(
-                        checked = granted,
-                        onCheckedChange = { onGrant(host, it) },
-                        colors = lySwitchColors(),
-                    )
-                }
-            }
         }
     }
 }

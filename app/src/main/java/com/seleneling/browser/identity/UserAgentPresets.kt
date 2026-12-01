@@ -24,6 +24,15 @@ data class UserAgentPreset(
 object UserAgentPresets {
     const val DESKTOP_VIEWPORT_WIDTH = 1280
 
+    /**
+     * 从系统 WebView 的真实 UA 里解析 Chrome 大版本（如 Chrome/139.0.0.0 → "139"），
+     * 桌面版 UA 用它拼版本号，别再写死旧版本。解析不到返回 null（调用方再兜底）。
+     */
+    fun chromeMajorFromUserAgent(userAgent: String?): String? {
+        if (userAgent.isNullOrBlank()) return null
+        return Regex("""Chrome/(\d+)""").find(userAgent)?.groupValues?.getOrNull(1)
+    }
+
     fun all(chromeMajor: String = "131"): List<UserAgentPreset> = listOf(
         UserAgentPreset(UserAgentPresetId.DEFAULT, "默认（落月 / 系统 WebView）", null),
         UserAgentPreset(

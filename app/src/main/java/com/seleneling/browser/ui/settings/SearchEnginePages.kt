@@ -220,7 +220,9 @@ private fun QuickSwitchRow(
     onDragEnd: () -> Unit,
 ) {
     val disabledLook = !option.selected && !option.enabled
-    val nameColor = if (disabledLook) engineDisabledArrowColor() else LyText
+    // 默认引擎行按禁用行渲染：名字置灰、勾选框置灰、整行不可点；
+    // detail 的 "N 格 · 当前默认" 不动，仍是蓝色，标出它是当前默认。
+    val nameColor = if (disabledLook || option.isDefault) engineDisabledArrowColor() else LyText
     val tagColor = when {
         option.isDefault -> LyAccent
         disabledLook -> engineDisabledArrowColor()
@@ -248,14 +250,14 @@ private fun QuickSwitchRow(
                     )
                 } else Modifier,
             )
-            .clickable(enabled = option.enabled || option.selected, onClick = { if (dragged) return@clickable; onToggle() })
+            .clickable(enabled = option.enabled && !option.isDefault, onClick = { if (dragged) return@clickable; onToggle() })
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val box = RoundedCornerShape(6.dp)
         Box(
             Modifier.size(20.dp).then(
-                if (option.selected) Modifier.background(LyAccent, box)
+                if (option.selected) Modifier.background(if (option.isDefault) engineDisabledArrowColor() else LyAccent, box)
                 else Modifier.border(1.6.dp, if (disabledLook) engineDisabledArrowColor() else LyTextSecondary, box)
             ),
             contentAlignment = Alignment.Center,

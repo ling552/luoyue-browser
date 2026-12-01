@@ -22,7 +22,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,7 +37,6 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import com.seleneling.browser.script.InstalledScript
 import com.seleneling.browser.script.RunAt
 import com.seleneling.browser.script.UserScriptMeta
-import com.seleneling.browser.settings.BrowserSettings
 import com.seleneling.browser.translate.ConnectionTestResult
 import com.seleneling.browser.translate.FreeTranslateEngine
 import com.seleneling.browser.translate.PageTranslateState
@@ -49,7 +50,7 @@ import com.seleneling.browser.ui.menu.MainMenuActions
 import com.seleneling.browser.ui.menu.MainMenuSheet
 import com.seleneling.browser.ui.menu.MainMenuState
 import com.seleneling.browser.ui.menu.mainMenuCells
-import com.seleneling.browser.ui.scripts.ScriptListScreen
+import com.seleneling.browser.ui.scripts.ScriptDetailScreen
 import com.seleneling.browser.ui.theme.LuoyueTheme
 import com.seleneling.browser.ui.theme.LyBackground
 import com.seleneling.browser.ui.theme.LyText
@@ -102,7 +103,7 @@ class Release0312ScreenshotTest {
         }
     }
 
-    private fun shotAllThemes(name: String, content: @Composable () -> Unit) {
+    private fun shotAllThemes(name: String, beforeShot: () -> Unit = {}, content: @Composable () -> Unit) {
         rule.activityRule.scenario.onActivity { WindowCompat.setDecorFitsSystemWindows(it.window, false) }
         val currentTheme = mutableStateOf(Theme.LIGHT)
         rule.setContent {
@@ -120,6 +121,7 @@ class Release0312ScreenshotTest {
             }
         }
         applyInsets()
+        beforeShot()
         Theme.entries.forEach { t ->
             currentTheme.value = t
             rule.waitForIdle()
@@ -247,39 +249,21 @@ class Release0312ScreenshotTest {
         }
     }
 
+    // 0.3.22：第 4 项把跨域授权折叠从列表页移到详情页，264/265 改拍详情页折叠头（折叠/展开）
     @Test
-    fun mock66a_scriptCorsStackCollapsed() {
+    fun mock66a_scriptDetailCorsCollapsed() {
         shotAllThemes("264-v0312-66-script-cors-collapsed") {
-            ScriptListScreen(
-                settings = BrowserSettings(scriptCrossOriginDefaultAllow = true),
-                scripts = sampleScripts,
-                documentStartSupported = true,
-                onBack = {},
-                onUpdate = {},
-                onToggle = { _, _ -> },
-                onOpen = {},
-                onAddFromUrl = {},
-                onPaste = {},
-                corsInitiallyExpanded = false,
-            )
+            ScriptDetailScreen(script = sampleScripts.first(), onBack = {}, onToggle = {}, onGrant = { _, _ -> }, onDelete = {})
         }
     }
 
     @Test
-    fun mock66b_scriptCorsStackExpanded() {
-        shotAllThemes("265-v0312-66-script-cors-expanded") {
-            ScriptListScreen(
-                settings = BrowserSettings(scriptCrossOriginDefaultAllow = true),
-                scripts = sampleScripts,
-                documentStartSupported = true,
-                onBack = {},
-                onUpdate = {},
-                onToggle = { _, _ -> },
-                onOpen = {},
-                onAddFromUrl = {},
-                onPaste = {},
-                corsInitiallyExpanded = true,
-            )
+    fun mock66b_scriptDetailCorsExpanded() {
+        shotAllThemes(
+            "265-v0312-66-script-cors-expanded",
+            beforeShot = { rule.onNodeWithText("展开").performClick(); rule.waitForIdle() },
+        ) {
+            ScriptDetailScreen(script = sampleScripts.first(), onBack = {}, onToggle = {}, onGrant = { _, _ -> }, onDelete = {})
         }
     }
 }

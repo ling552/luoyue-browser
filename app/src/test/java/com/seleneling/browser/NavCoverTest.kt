@@ -379,20 +379,85 @@ class NavCoverTest {
         assertFalse(again.covering)
     }
 
-    // 兜底重载只做一次：markReloadAttempted 后，同一导航不再触发兜底；新导航重新获得一次机会。
-    @Test fun visualMissReloadOnlyOncePerNavigation() {
+    // 0.3.22：兜底重载每个导航链最多两次——第一次重载后重新盖板、重新武装兜底，
+    // 第二次仍空白可再重载一次；两次用完后 tick 不再兜底，只等 20 秒超时。
+    // 手动刷新与新导航都会把预算清零。
+    @Test fun visualMissReloadUpToTwicePerNavigation() {
         var c = covered(now = 0L)
             .onProgress(1.0f, null, now = 100L)
             .onPageFinished(null, null, now = 200L)
             .tick(200L + NavCover.VISUAL_MISS_MS)
         assertTrue(c.visualMissed)
+        // 第一次自动重载：计数 1，重新盖板，onPageStarted 保留计数
         c = c.markReloadAttempted()
-        assertFalse(c.visualMissed)
+        assertEquals(1, c.reloadCount)
         assertTrue(c.reloadAttempted)
-        // 新导航：beginLoad 重置 reloadAttempted
-        val next = c.beginLoad(10_000L)
-        assertFalse(next.reloadAttempted)
-        assertFalse(next.visualMissed)
+        c = c.onAutoReload(3_000L)
+        assertTrue("自动重载重新盖板", c.covering)
+        assertTrue(c.autoReloadArmed)
+        c = c.onPageStarted(3_001L)
+        assertTrue(c.covering)
+        assertEquals(1, c.reloadCount)
+        assertFalse(c.autoReloadArmed)
+        // 第二次仍空白：兜底再触发一次
+        c = c.onProgress(1.0f, null, now = 3_100L)
+            .onPageFinished(null, null, now = 3_200L)
+            .tick(3_200L + NavCover.VISUAL_MISS_MS)
+        assertTrue(c.visualMissed)
+        c = c.markReloadAttempted()
+        assertEquals(2, c.reloadCount)
+        c = c.onAutoReload(6_000L).onPageStarted(6_001L)
+        assertTrue(c.covering)
+        // 两次用完：第三次空白不再兜底，盖板留到 20 秒超时
+        c = c.onProgress(1.0f, null, now = 6_100L)
+            .onPageFinished(null, null, now = 6_200L)
+            .tick(6_200L + NavCover.VISUAL_MISS_MS)
+        assertTrue("预算用完不再兜底揭开", c.covering)
+        assertFalse(c.visualMissed)
+        // 手动刷新清零预算；新导航也清零
+        assertEquals(0, c.resetAutoReloads().reloadCount)
+        assertFalse(c.beginLoad(10_000L).reloadAttempted)
+        assertEquals(0, c.beginLoad(10_000L).reloadCount)
+    }
+
+    // 0.3.22：进度卡在 0.99 也能武装兜底——完成事件已到、进度 0.99 时记 finishedAt，
+    // 2.5 秒后兜底揭开。记时 ≠ 揭开，0.99 本身仍不揭开（见 progress99DoesNotUncoverWithoutVisualReady）。
+    @Test fun progress99ArmsVisualMissFallback() {
+        var c = covered(now = 0L)
+        c = c.onPageFinished(null, null, now = 100L)
+        c = c.onProgress(0.99f, null, now = 200L)
+        assertTrue(c.progressDone)
+        assertEquals(200L, c.finishedAt)
+        assertTrue(c.tick(200L + NavCover.VISUAL_MISS_MS - 1).covering)
+        val missed = c.tick(200L + NavCover.VISUAL_MISS_MS)
+        assertFalse(missed.covering)
+        assertTrue(missed.visualMissed)
+    }
+
+    // 0.3.22：onPageFinished 迟迟不来时，进度到 0.99 后另起一条 5 秒计时——
+    // 流式响应 / 长连接的页面完成事件可能还要等一阵，5 秒内不来才视为漏信号。
+    @Test fun progress99WithoutFinishArmsFallbackAfterLongerGrace() {
+        var c = covered(now = 0L).onProgress(1.0f, null, now = 100L)
+        assertEquals(100L, c.progressDoneAt)
+        assertEquals(0L, c.finishedAt)
+        assertTrue(c.tick(100L + NavCover.NO_FINISH_MS - 1).covering)
+        assertFalse(c.tick(100L + NavCover.NO_FINISH_MS - 1).visualMissed)
+        val missed = c.tick(100L + NavCover.NO_FINISH_MS)
+        assertFalse(missed.covering)
+        assertTrue(missed.visualMissed)
+        // 轮询间隔按这条计时线算，不晚于宽限
+        val armed = covered(now = 0L).onProgress(1.0f, null, now = 100L)
+        assertEquals(600L, armed.nextPollDelay(4_500L))
+        assertEquals(100L, armed.nextPollDelay(5_000L))
+    }
+
+    // 0.3.22：20 秒超时揭开后置 timeoutUncovered，界面做空白复查；手动 abort 不置。
+    @Test fun safetyTimeoutMarksTimeoutUncoveredForBlankRecheck() {
+        val timedOut = NavCover().beginLoad(0).tick(NavCover.TIMEOUT_MS + 1)
+        assertFalse(timedOut.covering)
+        assertTrue(timedOut.timeoutUncovered)
+        assertFalse(timedOut.clearTimeoutUncovered().timeoutUncovered)
+        assertFalse(NavCover().beginLoad(0).onStop().timeoutUncovered)
     }
 
     // onPageStarted 漏掉时，完成 + 100% 同样能武装兜底计时（Chromium 漏信号的主战场）。

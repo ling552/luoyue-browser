@@ -97,6 +97,31 @@ class Release039Test {
         )
     }
 
+    // 0.3.22：0.3.9 的纯策略级覆盖扩展到接线层——边界下标封存旧会话，opener 只在首次导航前有效。
+    @Test fun homeSessionBoundarySealsPreviousSession() {
+        // P1 -> P2 -> P3，后退回主页，再从主页打开 Q：栈 [P1, P2, P3, Q]，Q 下标 3 即边界
+        val urls = listOf(
+            "https://p1.example/",
+            "https://p2.example/",
+            "https://p3.example/",
+            "https://q.example/",
+        )
+        assertEquals(0, TabBackPolicy.backStepsToPreviousEntry(urls, 3, minIndex = 3))
+        assertEquals(-1, TabBackPolicy.backStepsToPreviousEntry(urls, 3, minIndex = 0))
+    }
+
+    @Test fun openerClearedAfterFirstUserNavigation() {
+        assertFalse(TabBackPolicy.shouldClearOpener("op", false, "https://r.example/", "https://q.example/"))
+        assertTrue(TabBackPolicy.shouldClearOpener("op", true, "https://r.example/", "https://q.example/"))
+        assertEquals(
+            TabBackAction.GO_HOME,
+            TabBackPolicy.decideWithNavigation(
+                editing = false, showFind = false, showHome = false,
+                canGoBack = false, openerStillOpen = false, loadingPendingNavigation = false,
+            ),
+        )
+    }
+
     @Test fun navigationCallbackMustNotRevealHome() {
         assertFalse(TabHomePolicy.shouldRevealFromNavigation(showHome = true))
         assertTrue(TabHomePolicy.shouldRevealFromNavigation(showHome = false))

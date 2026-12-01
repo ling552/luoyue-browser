@@ -60,9 +60,14 @@ fun SettingsOptionSheet(
             SettingsOption.SEARCH_ENGINE -> {
                 val engines = SearchEngine.entries
                 engines.forEachIndexed { i, e ->
+                    val isCurrent = settings.searchEngine == e
                     OptionRow(
                         label = if (e == SearchEngine.CUSTOM) "自定义…" else e.label,
-                        selected = settings.searchEngine == e,
+                        selected = isCurrent,
+                        // 当前引擎置灰不可点；自定义行例外：点它打开的是编辑模板的对话框，
+                        // 不是空操作重选，且是唯一编辑入口，置灰会堵住改模板的路。
+                        enabled = !isCurrent || e == SearchEngine.CUSTOM,
+                        caption = if (isCurrent) "当前默认" else null,
                         showDivider = i < engines.lastIndex,
                     ) {
                         if (e == SearchEngine.CUSTOM) customDialog = true

@@ -1,5 +1,6 @@
 package com.seleneling.browser.ui.home
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -140,6 +142,7 @@ fun BookmarkEditorDialog(
     var title by remember(request.id, request.title) { mutableStateOf(request.title) }
     var url by remember(request.id, request.url) { mutableStateOf(request.url) }
     var favorite by remember(request.id, request.isFavorite) { mutableStateOf(request.isFavorite) }
+    val context = LocalContext.current
     val heading = if (request.isEdit) "编辑书签" else "添加书签"
     DialogScrim(onDismiss) {
         Column(
@@ -177,9 +180,14 @@ fun BookmarkEditorDialog(
                 confirm = "保存",
                 onCancel = onDismiss,
                 onConfirm = {
-                    if (url.isNotBlank()) onSave(title.trim().ifBlank { url.trim() }, url.trim(), favorite)
+                    // 0.3.22：名称与链接地址都必填；为空时不保存、不关弹窗，toast 提示。
+                    // 保存按钮始终可点（不再按网址置灰），否则点不到就触发不了提示。
+                    if (title.isBlank() || url.isBlank()) {
+                        Toast.makeText(context, "名称和链接地址不能为空", Toast.LENGTH_SHORT).show()
+                    } else {
+                        onSave(title.trim(), url.trim(), favorite)
+                    }
                 },
-                confirmEnabled = url.isNotBlank(),
                 confirmTag = "bookmark-save",
             )
         }

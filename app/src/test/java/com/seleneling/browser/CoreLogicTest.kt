@@ -105,7 +105,10 @@ class CoreLogicTest {
     @Test fun pageOnlyMenuItemsDisabledWithoutPage() {
         val cells = mainMenuCells(MainMenuState(false, false, false, hasPage = false), MainMenuActions())
         val disabled = cells.filter { !it.enabled }.map { it.label }.toSet()
-        assertEquals(setOf("站点防护", "页内查找", "添加书签", "分享", "复制链接", "刷新", "全屏", "保存网页", "添加到主屏"), disabled)
+        // 0.3.22：书签格不跟随 hasPage 禁用，无页面时点它开空白编辑器新增。
+        assertEquals(setOf("站点防护", "页内查找", "分享", "复制链接", "刷新", "全屏", "保存网页", "添加到主屏"), disabled)
+        val bookmarkCell = cells.first { it.label == "添加书签" }
+        assertTrue(bookmarkCell.enabled)
     }
 
     // 0.3.21 问题 4：已收藏时菜单书签格显示「取消书签」，蓝底 Toggle(true) + 填充星形。
@@ -135,11 +138,28 @@ class CoreLogicTest {
     }
 
     // 0.3.21 问题 4：无页面时已收藏态的禁用项是「取消书签」而非「添加书签」。
+    // 0.3.22：书签格不再跟随 hasPage 禁用，已收藏态的「取消书签」无页面时也可点。
     @Test fun bookmarkedMenuCellDisabledWithoutPage() {
         val cells = mainMenuCells(MainMenuState(false, false, false, hasPage = false, isBookmarked = true), MainMenuActions())
         val disabled = cells.filter { !it.enabled }.map { it.label }.toSet()
-        assertEquals(setOf("站点防护", "页内查找", "取消书签", "分享", "复制链接", "刷新", "全屏", "保存网页", "添加到主屏"), disabled)
+        assertEquals(setOf("站点防护", "页内查找", "分享", "复制链接", "刷新", "全屏", "保存网页", "添加到主屏"), disabled)
         assertTrue(cells.none { it.label == "添加书签" })
+        assertTrue(cells.first { it.label == "取消书签" }.enabled)
+    }
+
+    // 0.3.22：主页上书签格始终显示「添加书签」且可点，即使上一页已收藏（isBookmarked=true 也不带过来）。
+    @Test fun homeMenuCellShowsAddBookmarkEvenIfBookmarked() {
+        val cells = mainMenuCells(
+            MainMenuState(false, false, false, hasPage = false, isBookmarked = true, isHome = true),
+            MainMenuActions(),
+        )
+        assertEquals(20, cells.size)
+        val cell = cells[6]
+        assertEquals("添加书签", cell.label)
+        assertEquals(MenuCellKind.Action, cell.kind)
+        assertEquals(com.seleneling.browser.ui.icons.LyIcons.Star, cell.icon)
+        assertTrue(cell.enabled)
+        assertTrue(cells.none { it.label == "取消书签" })
     }
 
     @Test fun menuActionsAreWiredToTheRightCells() {

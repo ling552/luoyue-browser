@@ -1,7 +1,7 @@
 package com.seleneling.browser.tab
 
 /** 要跨重启保存的普通标签（隐身标签从不保存）。 */
-data class PersistedTab(val id: String, val url: String, val title: String, val scrollY: Int = 0, val showHome: Boolean = false, val openerId: String = "")
+data class PersistedTab(val id: String, val url: String, val title: String, val scrollY: Int = 0, val showHome: Boolean = false, val openerId: String = "", val desktopMode: Boolean = false)
 
 data class PersistedTabs(val tabs: List<PersistedTab>, val activeIndex: Int, val savedAt: Long = 0L)
 
@@ -10,14 +10,16 @@ data class PersistedTabs(val tabs: List<PersistedTab>, val activeIndex: Int, val
  * v1：首行 `v1\t<activeIndex>`，之后每行 `id\turl\ttitle`。
  * v2：首行 `v2\t<activeIndex>\t<savedAt>`，之后每行 `id\turl\ttitle\tscrollY`。
  * v3：同 v2 头，行末增加 `showHome`（0/1）与 `openerId`（可空）。
+ * v4：同 v3，行末再增加 `desktopMode`（0/1，0.3.22：电脑模式跨重启不丢失）。
  */
 object PersistedTabsCodec {
     fun encode(state: PersistedTabs): String = buildString {
-        append("v3\t").append(state.activeIndex).append('\t').append(state.savedAt)
+        append("v4\t").append(state.activeIndex).append('\t').append(state.savedAt)
         state.tabs.forEach { t ->
             append('\n').append(esc(t.id)).append('\t').append(esc(t.url)).append('\t').append(esc(t.title))
                 .append('\t').append(t.scrollY).append('\t').append(if (t.showHome) 1 else 0)
                 .append('\t').append(esc(t.openerId))
+                .append('\t').append(if (t.desktopMode) 1 else 0)
         }
     }
 
@@ -26,16 +28,17 @@ object PersistedTabsCodec {
         val lines = raw.split('\n')
         val header = lines.first().split('\t')
         val ver = header.firstOrNull()
-        if (ver != "v1" && ver != "v2" && ver != "v3") return PersistedTabs(emptyList(), 0)
-        val savedAt = if (ver == "v2" || ver == "v3") header.getOrNull(2)?.toLongOrNull() ?: 0L else 0L
+        if (ver != "v1" && ver != "v2" && ver != "v3" && ver != "v4") return PersistedTabs(emptyList(), 0)
+        val savedAt = if (ver == "v2" || ver == "v3" || ver == "v4") header.getOrNull(2)?.toLongOrNull() ?: 0L else 0L
         val tabs = lines.drop(1).mapNotNull { line ->
             val parts = line.split('\t')
             if (parts.size < 3) null
             else {
                 val url = unesc(parts[1])
-                val showHome = if (ver == "v3" && parts.size >= 5) parts[4] == "1" else url.isBlank()
-                val opener = if (ver == "v3") unesc(parts.getOrNull(5).orEmpty()) else ""
-                PersistedTab(unesc(parts[0]), url, unesc(parts[2]), parts.getOrNull(3)?.toIntOrNull() ?: 0, showHome, opener)
+                val showHome = if ((ver == "v3" || ver == "v4") && parts.size >= 5) parts[4] == "1" else url.isBlank()
+                val opener = if (ver == "v3" || ver == "v4") unesc(parts.getOrNull(5).orEmpty()) else ""
+                val desktop = if (ver == "v4" && parts.size >= 7) parts[6] == "1" else false
+                PersistedTab(unesc(parts[0]), url, unesc(parts[2]), parts.getOrNull(3)?.toIntOrNull() ?: 0, showHome, opener, desktop)
             }
         }.filter { it.id.isNotEmpty() }
         val active = header.getOrNull(1)?.toIntOrNull() ?: 0

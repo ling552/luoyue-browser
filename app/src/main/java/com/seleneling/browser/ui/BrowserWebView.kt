@@ -18,6 +18,7 @@ import com.seleneling.browser.privacy.HostBlocker
 import com.seleneling.browser.privacy.ProtectionLevel
 import java.io.ByteArrayInputStream
 
+import com.seleneling.browser.identity.DesktopModeApplier
 import com.seleneling.browser.script.ScriptLinkKind
 import com.seleneling.browser.script.ScriptLinks
 
@@ -86,6 +87,13 @@ internal fun createBrowserWebView(
     adblock: (() -> com.seleneling.browser.privacy.adblock.AdblockEngine?)? = null,
     pageUrlForAdblock: () -> String? = { null },
     blockWebRtc: () -> Boolean = { false },
+    /**
+     * 0.3.22：当前导航是否要桌面视口（按目标网址实时判定，站点规则也算在内）。
+     * 为 true 时在页面开始 / 完成时补注入视口改写脚本：document-start 登记是主渠道，
+     * 这里是兜底——设备不支持 document-start 时靠它生效；页面脚本后改 viewport meta
+     * 时靠它在完成时再改回去（脚本自身幂等，重复注入无害）。
+     */
+    desktopViewportActive: (String?) -> Boolean = { false },
 ): WebView {
     val blocked = linkedSetOf<String>()
     var navigationGeneration = 0
@@ -139,9 +147,21 @@ internal fun createBrowserWebView(
         if (js.isNotEmpty()) view.evaluateJavascript(js, null)
     }
     val settle = Runnable { cb.onScrollSettled() }
+    // 0.3.22：上次 doUpdateVisitedHistory / onPageStarted 见到的主文档地址（去 #fragment），
+    // 供 doUpdateVisitedHistory 判断是不是 SPA 内跳。不能用 view.url 比较——回调到达时
+    // view.url 已经是新地址，永远比不出差别。
+    var lastVisitedUrl: String? = null
     // 0.3.21：视觉状态回调的 requestId 管理（见 VisualStateRequests）。
+    // 0.3.22：onPageFinished 的补申请只在视觉状态尚未就绪时才发——此前无条件补申请，
+    // 新 id 会作废 onPageStarted 的申请（VisualStateRequests 只认最新 id），快页 /
+    // 缓存页在 onPageFinished 之前就已画好时，补申请再无新的视觉变化可触发回调，
+    // visualReady 永远等不到，只能靠 2.5 秒兜底。
     val visualRequests = VisualStateRequests()
-    fun requestVisualState(view: WebView) = visualRequests.request(view) { cb.onVisualStateReady() }
+    var visualReadySeen = false
+    fun requestVisualState(view: WebView) = visualRequests.request(view) {
+        visualReadySeen = true
+        cb.onVisualStateReady()
+    }
     view.setOnScrollChangeListener { v, _, scrollY, _, oldScrollY ->
         cb.onScroll(scrollY - oldScrollY, scrollY <= 0, !v.canScrollVertically(1))
         v.removeCallbacks(settle)
@@ -155,7 +175,17 @@ internal fun createBrowserWebView(
                 navigationGeneration++
                 blocked.clear()
             }
+            // 0.3.22：桌面视口尽早改写（此时文档可能还没就绪，脚本自己会轮询等 head；
+            // onPageFinished 还会再注入一次兜底）。
+            if (desktopViewportActive(url)) {
+                runCatching { view.evaluateJavascript(DesktopModeApplier.desktopViewportScript(), null) }
+            }
             // 0.3.21：每次导航申请一次视觉状态回调——「内容真正可画」才是揭开盖板的信号。
+            // 0.3.22：新导航开始，清掉上一导航未完成的申请（旧 id 的回调晚到直接丢弃），
+            // 再申请本次的；同一次导航内的多次申请都有效，任一到达即就绪。
+            visualRequests.beginNavigation()
+            visualReadySeen = false
+            lastVisitedUrl = url
             requestVisualState(view)
             cb.onPageStart(url)
             cb.onBlocked(emptyList())
@@ -167,6 +197,15 @@ internal fun createBrowserWebView(
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             super.doUpdateVisitedHistory(view, url, isReload)
             cb.onVisitedHistory(url)
+            // 0.3.22：SPA 内跳（history.pushState）不走 onPageStarted / onPageFinished，
+            // 视觉状态变化完全不在现有机制覆盖内。路径确实变了（不只是 #fragment）且不是
+            // 刷新时，也申请一次视觉状态回调——到达后界面走揭开后复查（见 BrowserScreen
+            // 的 onVisualStateReady），内跳后空白同样能被探到。刷新与同文档 hash 跳转
+            // 不申请：前者会走 onPageStarted，后者页面没换。
+            if (isSpaNavigation(lastVisitedUrl, url, isReload)) {
+                requestVisualState(view)
+            }
+            lastVisitedUrl = url
             // SPA history.pushState 不会走 onPageStarted，必须在这里同步 canGoBack / canGoForward。
             cb.onNavigation(view)
         }
@@ -235,10 +274,19 @@ internal fun createBrowserWebView(
             WebContentPrefsApplier.applyNightCss(view, contentPrefs().nightMode)
             cb.onNavigation(view)
             cb.onPageFinished(view, url)
+            lastVisitedUrl = url
+            // 0.3.22：桌面视口在完成时再注入一次——此时文档一定就绪，改写 viewport meta
+            // 会触发重排；设备不支持 document-start 时全靠这一次生效。
+            if (desktopViewportActive(url)) {
+                runCatching { view.evaluateJavascript(DesktopModeApplier.desktopViewportScript(), null) }
+            }
             // 0.3.21：onPageStarted 漏掉时（Chromium 已知 bug，同时漏 commit），这里补申请一次
-            // 视觉状态回调，否则本次导航永远等不到 visual-ready。onPageStarted 已申请过时
-            // 再申请一次也无害——新 requestId 会取代旧的，旧 id 的回调到达时直接丢弃。
-            requestVisualState(view)
+            // 视觉状态回调，否则本次导航永远等不到 visual-ready。
+            // 0.3.22：只在视觉状态尚未就绪时补申请——onPageStarted 的申请若还没回来，
+            // 补申请的新 id 会作废它（0.3.21 的 VisualStateRequests 只认最新 id）；快页 /
+            // 缓存页在 onPageFinished 之前就已画好时，补申请再无新的视觉变化可触发回调，
+            // visualReady 永远等不到。已就绪时不再申请。导航内多 id 有效见 VisualStateRequests。
+            if (!visualReadySeen) requestVisualState(view)
             view.evaluateJavascript(
                 """(function(){var m=document.querySelector('meta[name="theme-color"]');return m?m.content:"";})()""",
             ) { raw -> cb.onThemeColor(parseCssColor(raw)) }
@@ -304,26 +352,53 @@ internal fun createBrowserWebView(
  * 提前揭开。Robolectric 下 WebView 不会真触发回调，这里只测 id 过滤逻辑本身，
  * 真机行为由 postVisualStateCallback 保证。
  * [post] 可注入：单测用假实现捕获回调、验证过期 id 被丢弃。
+ *
+ * 0.3.22：只认最新 id 在快页上是竞态——onPageStarted 申请 id N，onPageFinished 补申请
+ * id N+1，N 的回调晚到直接丢弃；页面在 onPageFinished 之前就已画好时，N+1 申请时已无
+ * 新的视觉变化可触发回调，visualReady 永远等不到。改成：一次导航内所有未过期的 id 都有效，
+ * 任一到达即就绪（就绪后清掉集合，避免重复触发）；[beginNavigation] 在新导航开始时清掉
+ * 上一导航的 id，旧导航的回调晚到仍丢弃。onPageFinished 的补申请也因此不再作废
+ * onPageStarted 的申请（见 createBrowserWebView：只在尚未就绪时才补申请）。
  */
 internal class VisualStateRequests(
     private val post: (WebView, Long, WebView.VisualStateCallback) -> Unit =
         { view, id, cb -> view.postVisualStateCallback(id, cb) },
 ) {
     private var currentId = 0L
+    private val pendingIds = mutableSetOf<Long>()
+
+    /** 新导航开始：上一导航未完成的申请全部作废，其回调晚到直接丢弃。 */
+    fun beginNavigation() {
+        pendingIds.clear()
+    }
 
     fun request(view: WebView, onReady: () -> Unit) {
         val id = ++currentId
+        pendingIds += id
         post(view, id, object : WebView.VisualStateCallback() {
             override fun onComplete(requestId: Long) {
-                // 只有最新一次申请的回调能触发——旧导航的回调即使晚到也直接丢弃
-                // （只比对申请时捕获的 id 不够：旧回调带旧 id 也会比对成功）。
-                if (requestId == currentId) onReady()
+                // 本次导航内任一未过期 id 到达即就绪；就绪后清掉集合，迟到的重复回调不再触发。
+                if (pendingIds.remove(requestId)) {
+                    pendingIds.clear()
+                    onReady()
+                }
             }
         })
     }
 }
 
 internal fun parseCssColor(raw: String?): Color? = CssColors.parse(raw)
+
+/**
+ * 0.3.22：这次 doUpdateVisitedHistory 是不是 SPA 内跳（history.pushState 改了路径）？
+ * 纯函数，可单测。刷新不算（会走 onPageStarted）；只改 #fragment 不算（页面没换）；
+ * 上次地址未知时保守地不算——旧页 pushState 不得误触发。
+ */
+internal fun isSpaNavigation(lastUrl: String?, newUrl: String?, isReload: Boolean): Boolean {
+    if (isReload || newUrl == null || lastUrl == null) return false
+    fun base(s: String) = s.substringBefore('#').trimEnd('/')
+    return base(lastUrl) != base(newUrl)
+}
 
 /** 解析 theme-color / getComputedStyle 的颜色字符串（#rgb / #rrggbb / rgb() / rgba()）。 */
 object CssColors {

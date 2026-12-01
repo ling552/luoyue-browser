@@ -12,6 +12,7 @@ import com.seleneling.browser.incognito.IncognitoSession
 import com.seleneling.browser.nav.ExternalAppLinks
 import com.seleneling.browser.privacy.HostBlocker
 import com.seleneling.browser.ui.VisualStateRequests
+import com.seleneling.browser.ui.isSpaNavigation
 import com.seleneling.browser.ui.WebCallbacks
 import com.seleneling.browser.ui.chrome.HandleZoneFrame
 import com.seleneling.browser.ui.chrome.IslandRect
@@ -161,7 +162,10 @@ class Release0321Test {
     }
 
     // —— VisualStateRequests：过期回调按 requestId 丢弃 ——
-
+    // 0.3.22：同一次导航内的多次申请都有效——onPageStarted 申请 id N，onPageFinished
+    // 补申请 id N+1，任一到达即就绪（0.3.21 只认最新 id，快页在 onPageFinished 之前就已
+    // 画好时补申请再无新的视觉变化可触发，visualReady 永远等不到）；就绪后迟到的重复
+    // 回调不再触发；新导航开始（beginNavigation）后旧 id 的回调到达仍丢弃。
     @Test fun visualStateRequestsDropStaleCallbacks() {
         val posted = mutableListOf<Pair<Long, WebView.VisualStateCallback>>()
         val tracker = VisualStateRequests(post = { _, id, cb -> posted += id to cb })
@@ -171,15 +175,35 @@ class Release0321Test {
         tracker.request(view) { ready++ }
         tracker.request(view) { ready++ }
         assertEquals(2, posted.size)
-        // 旧 id 的回调到达 → 丢弃
+        // 同导航的旧 id 到达 → 照样触发（不再是「只认最新 id」）
         posted[0].second.onComplete(posted[0].first)
-        assertEquals(0, ready)
-        // 错 id → 丢弃
-        posted[1].second.onComplete(999L)
-        assertEquals(0, ready)
-        // 新 id 的回调到达 → 触发
+        assertEquals(1, ready)
+        // 就绪后迟到的重复回调 → 不再触发
         posted[1].second.onComplete(posted[1].first)
         assertEquals(1, ready)
+        // 错 id → 丢弃
+        posted[1].second.onComplete(999L)
+        assertEquals(1, ready)
+        // 新导航：beginNavigation 后旧 id 的回调到达 → 丢弃
+        tracker.beginNavigation()
+        tracker.request(view) { ready++ }
+        assertEquals(3, posted.size)
+        posted[0].second.onComplete(posted[0].first)
+        assertEquals(1, ready)
+        // 新 id 的回调到达 → 触发
+        posted[2].second.onComplete(posted[2].first)
+        assertEquals(2, ready)
+    }
+
+    // —— SPA 内跳判定（isSpaNavigation） ——
+
+    @Test fun spaNavigationDetectedOnlyOnPathChange() {
+        assertTrue(isSpaNavigation("https://example.com/a", "https://example.com/b", false))
+        assertFalse("只改 #fragment 不是内跳", isSpaNavigation("https://example.com/a", "https://example.com/a#sec", false))
+        assertFalse("刷新会走 onPageStarted，不算内跳", isSpaNavigation("https://example.com/a", "https://example.com/b", true))
+        assertFalse("上次地址未知时保守地不算", isSpaNavigation(null, "https://example.com/b", false))
+        assertFalse(isSpaNavigation("https://example.com/a", null, false))
+        assertFalse("同一地址不是内跳", isSpaNavigation("https://example.com/a", "https://example.com/a", false))
     }
 
     // —— 把手区快速上滑绝不刷新 ——

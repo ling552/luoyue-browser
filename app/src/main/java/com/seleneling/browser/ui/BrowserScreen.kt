@@ -80,6 +80,8 @@ import com.seleneling.browser.find.FindInPageController
 import com.seleneling.browser.identity.DesktopModeApplier
 import com.seleneling.browser.identity.IdentityResolver
 import com.seleneling.browser.identity.IdentitySettings
+import com.seleneling.browser.identity.ResolvedIdentity
+import com.seleneling.browser.identity.UserAgentPresets
 import com.seleneling.browser.incognito.IncognitoSession
 import com.seleneling.browser.navigation.AddressInput
 import com.seleneling.browser.privacy.BuiltInTrackerHosts
@@ -331,9 +333,13 @@ fun BrowserScreen(
     var pageSource by remember { mutableStateOf<com.seleneling.browser.source.PageSource?>(null) }
     val hitBridges = remember { mutableMapOf<String, com.seleneling.browser.contextmenu.HitBridge>() }
 
-    fun makeTab(): BrowserTab {
+    fun makeTab(inheritFrom: BrowserTab? = null): BrowserTab {
         val home = settingsStore.current.newTabUrl()
         return BrowserTab(isIncognito = isIncognito).apply {
+            // 0.3.22：从电脑模式的标签开新标签，新标签继承电脑模式（链接新标签 / 新窗口同理）；
+            // 点「+」开的空白新标签不传打开者，保持默认手机版（策略为「始终电脑版」时
+            // applyIdentity 仍会强制桌面，不受这里影响）。
+            if (inheritFrom != null) desktopMode = inheritFrom.desktopMode
             if (home != null) { pendingUrl = home; showHome = false }
         }
     }
@@ -342,6 +348,7 @@ fun BrowserScreen(
             pendingUrl = t.url.ifBlank { null }
             showHome = t.showHome || t.url.isBlank()
             pendingScrollY = t.scrollY
+            desktopMode = t.desktopMode
         }
     remember {
         if (!isIncognito) {
@@ -503,6 +510,8 @@ fun BrowserScreen(
     val progress = tab.progress
     val hasPage = tab.hasPage
     val showHome = tab.showHome
+    /** 0.3.22：菜单口径的 hasPage（主页 / 二级路由上都没有当前页面），菜单显示与点击共用。 */
+    val menuHasPage = hasPage && route == null && !showHome
     val webVisible = route == null && !showHome && !showOverview
     val currentHost = AddressInput.hostOf(currentUrl)
     val scriptsAllowed = settings.scriptsAllowed(isIncognito)
@@ -575,7 +584,7 @@ fun BrowserScreen(
             else com.seleneling.browser.contextmenu.SafeUrls.canOpenInTab(url)
         if (!allowed) { toast(context, com.seleneling.browser.contextmenu.SafeUrls.UNSUPPORTED); return }
         if (incognitoWindow && !isIncognito) { onOpenIncognito(url); return }
-        val t = makeTab()
+        val t = makeTab(inheritFrom = activeTab())
         t.showHome = false
         t.pendingUrl = url
         t.url = url
@@ -838,14 +847,20 @@ fun BrowserScreen(
         shareLink(currentUrl, pageTitle.ifBlank { "分享网页" })
     }
 
-    fun applyIdentity(t: BrowserTab, view: WebView, url: String?) {
-        val identity = IdentityResolver.resolve(
+    /** 当前标签 + 目标网址的身份判定（菜单电脑模式 / 始终电脑版策略 / 站点规则）。 */
+    fun resolveIdentity(t: BrowserTab, url: String?): ResolvedIdentity {
+        return IdentityResolver.resolve(
             host = AddressInput.hostOf(url),
             settings = IdentitySettings(
                 desktopModeForCurrentTab = t.desktopMode || settingsStore.current.desktopModePolicy == DesktopModePolicy.ALWAYS,
             ),
+            // 0.3.22：桌面版 UA 的 Chrome 版本号取设备 WebView 真实版本，别再写死 131。
+            chromeMajor = UserAgentPresets.chromeMajorFromUserAgent(defaultUserAgent) ?: "131",
         )
-        DesktopModeApplier.apply(view, identity, defaultUserAgent.orEmpty())
+    }
+
+    fun applyIdentity(t: BrowserTab, view: WebView, url: String?) {
+        DesktopModeApplier.apply(view, resolveIdentity(t, url), defaultUserAgent.orEmpty())
     }
 
     fun syncNavigation(t: BrowserTab, view: WebView) {
@@ -990,8 +1005,77 @@ fun BrowserScreen(
         }
     }
     fun goForwardIn(t: BrowserTab) { t.webView?.let { expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.HISTORY); it.goForward() } }
-    fun reloadIn(t: BrowserTab) { t.webView?.let { expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.RELOAD); it.reload() } }
+    fun reloadIn(t: BrowserTab) {
+        // 0.3.22：手动刷新是新的一轮——自动重载预算清零（与自动重载分开记）。
+        t.navCover = t.navCover.resetAutoReloads()
+        t.webView?.let { expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.RELOAD); it.reload() }
+    }
     fun stopIn(t: BrowserTab) { t.navCover = t.navCover.onStop(); t.webView?.stopLoading() }
+
+    /** 0.3.22：空白确认后的自动重载（上限见 NavCover.MAX_AUTO_RELOADS）。与手动刷新不同：
+     * 自动重载重新盖板、重新武装兜底（NavCover.onAutoReload），且不走 expectNav(RELOAD)，
+     * 否则重载的那一次再空白就没有任何兜底；计数保留在 reloadCount 里，手动刷新才清零。 */
+    fun reloadAfterBlank(t: BrowserTab) {
+        val view = t.webView ?: return
+        if (t.navCover.reloadCount >= com.seleneling.browser.tab.NavCover.MAX_AUTO_RELOADS) return
+        t.navCover = t.navCover.markReloadAttempted()
+        t.navCover = t.navCover.onAutoReload(android.os.SystemClock.uptimeMillis())
+        view.reload()
+    }
+
+    /** 0.3.22：用空白探针查一次页面是否真有内容。返回 true = 空白，false = 有内容，
+     * null = 探不到（JS 没回 / 超时 / 格式不对）——未知时按「有内容」处理，绝不凭未知重载。 */
+    suspend fun probeBlank(view: WebView): Boolean? {
+        val signals = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+            kotlinx.coroutines.suspendCancellableCoroutine<com.seleneling.browser.ui.BlankProbe.Signals?> { cont ->
+                runCatching {
+                    view.evaluateJavascript(com.seleneling.browser.ui.BlankProbe.PROBE_JS) { raw ->
+                        if (cont.isActive) cont.resumeWith(Result.success(com.seleneling.browser.ui.BlankProbe.parse(raw)))
+                    }
+                }.onFailure { if (cont.isActive) cont.resumeWith(Result.success(null)) }
+            }
+        } ?: return null
+        return com.seleneling.browser.ui.BlankProbe.isBlank(signals)
+    }
+
+    /** 0.3.22：回调风格的空白复查（供非协程的回调里用）：探到空白 → 强制重绘后 500ms 再探一次，
+     * 仍空白且自动重载还有预算 → 自动重载。两次探针之间给 SPA 异步渲染留宽限。 */
+    fun checkBlankThenReload(t: BrowserTab, view: WebView, expectedUrl: String?) {
+        if (t.webView !== view) return
+        if (expectedUrl != null && view.url != expectedUrl) return
+        view.evaluateJavascript(com.seleneling.browser.ui.BlankProbe.PROBE_JS) { raw ->
+            if (t.webView !== view) return@evaluateJavascript
+            if (expectedUrl != null && view.url != expectedUrl) return@evaluateJavascript
+            val signals = com.seleneling.browser.ui.BlankProbe.parse(raw) ?: return@evaluateJavascript
+            if (!com.seleneling.browser.ui.BlankProbe.isBlank(signals)) return@evaluateJavascript
+            view.invalidate()
+            view.postInvalidateOnAnimation()
+            view.postDelayed({
+                if (t.webView !== view) return@postDelayed
+                if (expectedUrl != null && view.url != expectedUrl) return@postDelayed
+                view.evaluateJavascript(com.seleneling.browser.ui.BlankProbe.PROBE_JS) { raw2 ->
+                    if (t.webView !== view) return@evaluateJavascript
+                    val s2 = com.seleneling.browser.ui.BlankProbe.parse(raw2) ?: return@evaluateJavascript
+                    if (!com.seleneling.browser.ui.BlankProbe.isBlank(s2)) return@evaluateJavascript
+                    reloadAfterBlank(t)
+                }
+            }, 500L)
+        }
+    }
+
+    /** 0.3.22：揭开后延迟复查——visual-ready 会在白壳上触发（postVisualStateCallback 只保证
+     * 调用那一刻的 DOM 能画，SPA 首屏内容要等 JS 执行、数据回来才渲染），揭开后 1.2 秒用空白
+     * 探针验一次，空白则重载。守卫：同一 WebView、同一地址、视觉状态仍是本次就绪、没盖板、
+     * 没在走 visualMissed 兜底——期间新导航开始会把 visualReady 清零，复查自动作废。 */
+    fun schedulePostReadyBlankCheck(t: BrowserTab, view: WebView) {
+        val expectedUrl = view.url
+        view.postDelayed({
+            if (t.webView !== view) return@postDelayed
+            if (expectedUrl != null && view.url != expectedUrl) return@postDelayed
+            if (!t.navCover.visualReady || t.navCover.covering || t.navCover.visualMissed) return@postDelayed
+            checkBlankThenReload(t, view, expectedUrl)
+        }, 1_200L)
+    }
 
     /** 0.3.7：登录后的跳转 → 需要时弹保存卡片（设计稿 42）。只在当前标签、https、普通窗口。 */
     fun offerSave(t: BrowserTab, c: com.seleneling.browser.vault.CapturedLogin) {
@@ -1118,6 +1202,7 @@ fun BrowserScreen(
             adblock = { com.seleneling.browser.privacy.adblock.AdblockEngine.get(context) },
             pageUrlForAdblock = { t.url },
             blockWebRtc = { settingsStore.current.blockWebRtc },
+            desktopViewportActive = { url -> resolveIdentity(t, url).useDesktopViewport },
             cb = WebCallbacks(
                 onBlocked = { hosts -> t.blockedHosts = hosts },
                 onAdblockHit = { t.adblockBlockedCount += 1 },
@@ -1136,6 +1221,12 @@ fun BrowserScreen(
                     refreshFillOffer(t)
                 },
                 onPageStart = { url ->
+                    // 0.3.22：标签内首次用户导航（已提交页面出发去往新地址）即清掉 openerId，
+                    // 此后后退到头不再关掉本标签跳回来源标签。
+                    if (com.seleneling.browser.tab.TabBackPolicy.shouldClearOpener(t.openerId, t.hasCommittedPage, url, t.url)) {
+                        t.openerId = ""
+                        persistTabs()
+                    }
                     t.adblockBlockedCount = 0
                     t.navCover = t.navCover.onPageStarted(android.os.SystemClock.uptimeMillis())
                     // 0.3.20：新导航开始，进度从 0 起。
@@ -1161,6 +1252,8 @@ fun BrowserScreen(
                 },
                 onPageFinished = { v, url ->
                     val finishedUrlEarly = url ?: v.url
+                    // 0.3.22：真实页面提交完成，该标签此后出发的导航即“用户导航”。
+                    if (!finishedUrlEarly.isNullOrBlank() && !finishedUrlEarly.startsWith("about:blank")) t.hasCommittedPage = true
                     t.navCover = t.navCover.onPageFinished(finishedUrlEarly, v.url, android.os.SystemClock.uptimeMillis())
                     v.invalidate()
                     v.postInvalidateOnAnimation()
@@ -1232,12 +1325,17 @@ fun BrowserScreen(
                     // 0.3.21：视觉状态已就绪，内容可在下一帧画出来——揭开盖板的主信号。
                     t.navCover = t.navCover.onVisualStateReady()
                     t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
+                    // 0.3.22：揭开后延迟复查——visual-ready 会在白壳上触发（只保证调用那一刻的
+                    // DOM 能画，SPA 首屏要等 JS 执行、数据回来才渲染），揭开后 1.2 秒用空白探针
+                    // 验一次（抓白壳情形），空白则重载。SPA 内跳也走这条路：doUpdateVisitedHistory
+                    // 的 visual-state 申请到达后同样复查。
+                    t.webView?.let { wv -> schedulePostReadyBlankCheck(t, wv) }
                 },
                 onCreateWindow = { _, resultMsg ->
                     // 0.3.21：target=_blank / window.open()——建新标签页，把新 WebView 交给 transport。
                     // 目标地址由 transport 驱动新 WebView 加载，建标签时还不知道，不做 SafeUrls 校验
                     // （后续导航仍走 shouldOverrideUrlLoading）。
-                    val nt = makeTab()
+                    val nt = makeTab(inheritFrom = t)
                     nt.showHome = false
                     // makeTab 可能带上自定义新标签页地址；窗口的地址由 transport 驱动加载，
                     // 必须清掉 pendingUrl，否则 ensureWebView 会先加载新标签页地址、与 transport 打架。
@@ -1313,10 +1411,17 @@ fun BrowserScreen(
         translators[t.id] = translator
         t.webView = view
         attachContextMenu(t, view)
+        // 0.3.22：恢复的标签也要在 restoreState 触发加载前套上身份（含桌面视口脚本），
+        // 否则进程被杀 / 渲染进程崩溃重建后，标签悄悄变回手机版 UA 与窄视口。
+        // 待加载标签的分支下面还会再调一次 applyIdentity（按 pendingUrl 的主机判定），
+        // 两次调用幂等（设置相同、视口脚本只登记一次）。
+        applyIdentity(t, view, t.url.ifBlank { t.pendingUrl })
         val restored = restoreWebState(t, view)
         if (restored != null) {
             t.pendingUrl = null
             syncNavigation(t, view)
+            // 0.3.22：恢复出真实页面时，该标签已有已提交页面，其后的导航即用户导航。
+            if (restored.currentUrl.isNotBlank() && !restored.currentUrl.startsWith("about:blank")) t.hasCommittedPage = true
             t.canGoBack = view.canGoBack() || restored.canGoBack
             t.canGoForward = view.canGoForward() || restored.canGoForward
             if (t.url.isBlank() && restored.currentUrl.isNotBlank()) t.url = restored.currentUrl
@@ -1339,11 +1444,34 @@ fun BrowserScreen(
         return view
     }
 
+    /**
+     * 0.3.22：从主页发起导航前记下会话边界：新页将追加到当前下标之后，
+     * 其下标（当前下标 + 1）即边界，后退不得越过它回到主页前的旧页。
+     * 必须在 loadUrl 之前、ensureWebView（可能恢复历史）之后调用；
+     * 边界一旦记下便保留到下一次从主页发起的导航才覆盖——回主页后按前进键
+     * 重新揭开该会话的页面，再后退仍受同一边界约束。
+     */
+    fun markHomeBoundary(t: BrowserTab) {
+        val v = t.webView ?: run { t.homeBoundaryIndex = -1; return }
+        t.homeBoundaryIndex = runCatching { v.copyBackForwardList().currentIndex + 1 }.getOrDefault(-1)
+    }
+
+    /** 0.3.22：应用发起的用户导航（地址栏 / 书签 / 历史 / 搜索 / 快捷引擎）即清掉 openerId。 */
+    fun clearOpenerOnUserNavigation(t: BrowserTab) {
+        if (t.openerId.isNotBlank()) {
+            t.openerId = ""
+            persistTabs()
+        }
+    }
+
     /** 0.3.2：「取消」/ 普通 .js 没有用户脚本头 → 照常打开（放行一次，不再拦截）。 */
     fun openScriptLinkNormally(view: WebView?, url: String, referer: String?) {
         val t = activeTab()
+        val wasHome = t.showHome
         val v = view ?: ensureWebView(t)
         com.seleneling.browser.script.ScriptLinks.allowOnce(v, url)
+        if (wasHome) markHomeBoundary(t)
+        clearOpenerOnUserNavigation(t)
         t.showHome = false
         val headers = referer?.takeIf { it.startsWith("http") }?.let { mapOf("Referer" to it) }.orEmpty()
         coverLoad(t, url)
@@ -1365,9 +1493,12 @@ fun BrowserScreen(
             startScriptLink(t.webView, target, kind, t.webView?.url)
             return
         }
+        val wasHome = t.showHome
         t.showHome = false
         routes = emptyList()
         val view = ensureWebView(t)
+        if (wasHome) markHomeBoundary(t)
+        clearOpenerOnUserNavigation(t)
         applyIdentity(t, view, target)
         coverLoad(t, target)
         t.deferredLoadGen += 1
@@ -1525,9 +1656,12 @@ fun BrowserScreen(
         if (url.isNullOrBlank()) return
         if (newTab) openInNewTab(url) else {
             val t = activeTab()
+            val wasHome = t.showHome
             t.showHome = false
             routes = emptyList()
             val view = ensureWebView(t)
+            if (wasHome) markHomeBoundary(t)
+            clearOpenerOnUserNavigation(t)
             applyIdentity(t, view, url)
             coverLoad(t, url)
             t.deferredLoadGen += 1
@@ -1559,22 +1693,33 @@ fun BrowserScreen(
     }
 
 
-    fun liveBackSteps(v: WebView?): Int {
+    fun liveBackSteps(v: WebView?, minIndex: Int = 0): Int {
         if (v == null) return 0
         val list = runCatching { v.copyBackForwardList() }.getOrNull()
-        if (list != null && list.size > 0 && list.currentIndex > 0) {
+            ?: return if (webViewLiveCanGoBack(v)) -1 else 0
+        if (list.size > 0 && list.currentIndex > 0) {
             val urls = (0 until list.size).map { idx -> list.getItemAtIndex(idx)?.url.orEmpty() }
-            val steps = com.seleneling.browser.tab.TabBackPolicy.backStepsToPreviousEntry(urls, list.currentIndex)
+            val steps = com.seleneling.browser.tab.TabBackPolicy.backStepsToPreviousEntry(urls, list.currentIndex, minIndex)
             if (steps < 0) return steps
         }
-        return if (webViewLiveCanGoBack(v)) -1 else 0
+        // 0.3.22：上一页找不到有效项（前面全是 about:blank，或已被主页会话边界封存）
+        // 时直接返回 0，不再因 canGoBack() 为真兜底返回 -1——那会一路退到空白页。
+        return 0
+    }
+
+    /** 0.3.22：后退耗尽历史时关掉当前标签、回到来源标签，并给一个轻提示，不静默切标签。 */
+    fun returnToOpener(t: BrowserTab, opener: BrowserTab) {
+        val label = opener.title.ifBlank { opener.url }
+        closeTab(t)
+        switchTo(opener)
+        if (label.isNotBlank()) toast(context, com.seleneling.browser.tab.TabBackPolicy.returnToOpenerMessage(label))
     }
 
     fun isTabLoading(t: BrowserTab): Boolean = t.progress in 0.01f..0.99f || t.navCover.covering
 
     fun goBackIn(t: BrowserTab) {
         val v = t.webView
-        val steps = liveBackSteps(v)
+        val steps = liveBackSteps(v, t.homeBoundaryIndex.coerceAtLeast(0))
         if (v != null && steps < 0) {
             expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.HISTORY)
             if (steps == -1) v.goBack() else v.goBackOrForward(steps)
@@ -1590,8 +1735,7 @@ fun BrowserScreen(
         t.canGoBack = false
         val opener = t.openerId.takeIf { it.isNotBlank() }?.let { id -> tabs.firstOrNull { it.id == id } }
         if (opener != null) {
-            closeTab(t)
-            switchTo(opener)
+            returnToOpener(t, opener)
         } else if (!t.showHome) {
             t.showHome = true
             persistTabs()
@@ -1698,7 +1842,7 @@ fun BrowserScreen(
                 when (
                     com.seleneling.browser.tab.TabBackPolicy.decideWithNavigation(
                         editing = false, showFind = false, showHome = t.showHome,
-                        canGoBack = liveBackSteps(t.webView) < 0, openerStillOpen = openerOk, loadingPendingNavigation = isTabLoading(t),
+                        canGoBack = liveBackSteps(t.webView, t.homeBoundaryIndex.coerceAtLeast(0)) < 0, openerStillOpen = openerOk, loadingPendingNavigation = isTabLoading(t),
                     )
                 ) {
                     com.seleneling.browser.tab.TabBackAction.GO_BACK_IN_PAGE,
@@ -1707,8 +1851,7 @@ fun BrowserScreen(
                     com.seleneling.browser.tab.TabBackAction.GO_HOME -> { t.showHome = true; persistTabs(); com.seleneling.browser.settings.CapsuleActionResult.OK }
                     com.seleneling.browser.tab.TabBackAction.CLOSE_AND_RETURN_TO_OPENER -> {
                         val opener = tabs.firstOrNull { it.id == t.openerId }
-                        closeTab(t)
-                        opener?.let { switchTo(it) }
+                        if (opener != null) returnToOpener(t, opener) else closeTab(t)
                         com.seleneling.browser.settings.CapsuleActionResult.OK
                     }
                     else -> if (t.hasPage && !t.showHome) { t.showHome = true; persistTabs(); com.seleneling.browser.settings.CapsuleActionResult.OK } else com.seleneling.browser.settings.CapsuleActionResult.UNAVAILABLE
@@ -2067,7 +2210,7 @@ fun BrowserScreen(
     val openerStillOpen = tab.openerId.isNotBlank() && tabs.any { it.id == tab.openerId }
     val browseBack = com.seleneling.browser.tab.TabBackPolicy.decideWithNavigation(
         editing = editing, showFind = showFind, showHome = showHome,
-        canGoBack = liveBackSteps(tab.webView) < 0, openerStillOpen = openerStillOpen, loadingPendingNavigation = isTabLoading(tab),
+        canGoBack = liveBackSteps(tab.webView, tab.homeBoundaryIndex.coerceAtLeast(0)) < 0, openerStillOpen = openerStillOpen, loadingPendingNavigation = isTabLoading(tab),
     )
     // 先声明：应用内页面栈一次只 pop 一层。各页自己的 BackHandler（设置子页、书签文件夹等）后声明、优先处理。
     BackHandler(enabled = routes.isNotEmpty()) { pop() }
@@ -2076,7 +2219,7 @@ fun BrowserScreen(
         when (
             com.seleneling.browser.tab.TabBackPolicy.decideWithNavigation(
                 editing = editing, showFind = showFind, showHome = t.showHome,
-                canGoBack = liveBackSteps(t.webView) < 0,
+                canGoBack = liveBackSteps(t.webView, t.homeBoundaryIndex.coerceAtLeast(0)) < 0,
                 openerStillOpen = t.openerId.isNotBlank() && tabs.any { it.id == t.openerId },
                 loadingPendingNavigation = isTabLoading(t),
             )
@@ -2089,8 +2232,7 @@ fun BrowserScreen(
             com.seleneling.browser.tab.TabBackAction.GO_HOME -> { t.showHome = true; persistTabs() }
             com.seleneling.browser.tab.TabBackAction.CLOSE_AND_RETURN_TO_OPENER -> {
                 val opener = tabs.firstOrNull { it.id == t.openerId }
-                closeTab(t)
-                opener?.let { switchTo(it) }
+                if (opener != null) returnToOpener(t, opener) else closeTab(t)
             }
             com.seleneling.browser.tab.TabBackAction.LEAVE -> Unit
         }
@@ -2394,6 +2536,21 @@ fun BrowserScreen(
                                     runCatching { view.onResume() }
                                     view.invalidate()
                                     view.postInvalidateOnAnimation()
+                                    // 0.3.22：翻转后重新申请一次 visual-state 回调——visual-ready
+                                    // 可能在 WebView 仍 INVISIBLE 时就到达了（官方文档要求在回调里
+                                    // 才翻为 VISIBLE 才能保证首帧渲染），翻转后没人再申请，首帧
+                                    // 可能一直不渲染。回调到达后再重绘一次，确认首帧真的画出来。
+                                    runCatching {
+                                        view.postVisualStateCallback(
+                                            android.os.SystemClock.uptimeMillis(),
+                                            object : android.webkit.WebView.VisualStateCallback() {
+                                                override fun onComplete(requestId: Long) {
+                                                    view.invalidate()
+                                                    view.postInvalidateOnAnimation()
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                                 // 0.3.13：新建 WebView 附着窗口后再发起首帧加载，避免 0x0 未附着导致首屏白屏
                                 val deferred = tab.deferredLoadUrl
@@ -2425,36 +2582,46 @@ fun BrowserScreen(
                             val wait = tab.navCover.nextPollDelay(android.os.SystemClock.uptimeMillis())
                             kotlinx.coroutines.delay(wait)
                             tab.navCover = tab.navCover.tick(android.os.SystemClock.uptimeMillis())
+                            // 0.3.22：20 秒超时揭开后同样做一次空白复查——此前超时揭开后没有任何
+                            // 后续动作，白页就一直白着，只能手动刷新。
+                            if (tab.navCover.timeoutUncovered) {
+                                tab.navCover = tab.navCover.clearTimeoutUncovered()
+                                tab.webView?.let { v -> checkBlankThenReload(tab, v, v.url) }
+                            }
                         }
                     }
                     // 0.3.21：visual-ready 漏信号兜底已揭开盖板（NavCover.tick 置 visualMissed）——
                     // 先强制重绘，再申请一次视觉状态回调确认内容是否真画出来了：1 秒内到 = 只是
                     // 回调漏了，内容已在，不重载；1 秒内不到 = 页面仍空白，按 Chromium 已知
                     // workaround 重载一次（NavCover.markReloadAttempted 保证只重载一次）。
+                    // 0.3.22：上面那套「再等一次 visual-state 回调」实际上不探空白——白页 /
+                    // 空壳页照样能产出帧、照样触发回调，探针分不清「有内容」和「白页」。改成
+                    // 真正的空白探针（BlankProbe：可见文本 / 滚动高度 / 已加载图片 / canvas /
+                    // video）：有内容 → 清掉标记，不重载；空白 → 强制重绘后 500ms 再探一次
+                    // （给 SPA 异步渲染留宽限），仍空白 → 自动重载（每个导航链最多两次，
+                    // 自动重载重新盖板、重新武装兜底）。探不到（未知）时不重载。
                     LaunchedEffect(tab.id, tab.navCover.visualMissed) {
                         if (!tab.navCover.visualMissed) return@LaunchedEffect
                         val view = tab.webView ?: return@LaunchedEffect
                         view.invalidate()
                         view.postInvalidateOnAnimation()
-                        val painted = runCatching {
-                            kotlinx.coroutines.withTimeoutOrNull(1_000L) {
-                                kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
-                                    view.postVisualStateCallback(
-                                        android.os.SystemClock.uptimeMillis(),
-                                        object : android.webkit.WebView.VisualStateCallback() {
-                                            override fun onComplete(requestId: Long) {
-                                                if (cont.isActive) cont.resumeWith(Result.success(true))
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }.getOrNull() ?: false
-                        if (painted) {
+                        val blank = probeBlank(view)
+                        if (blank != true) {
                             tab.navCover = tab.navCover.clearVisualMissed()
-                        } else if (!tab.navCover.reloadAttempted) {
-                            tab.navCover = tab.navCover.markReloadAttempted()
-                            reloadIn(tab)
+                            return@LaunchedEffect
+                        }
+                        kotlinx.coroutines.delay(500L)
+                        view.invalidate()
+                        view.postInvalidateOnAnimation()
+                        val stillBlank = probeBlank(view)
+                        if (stillBlank != true) {
+                            tab.navCover = tab.navCover.clearVisualMissed()
+                            return@LaunchedEffect
+                        }
+                        if (tab.navCover.reloadCount < com.seleneling.browser.tab.NavCover.MAX_AUTO_RELOADS) {
+                            reloadAfterBlank(tab)
+                        } else {
+                            tab.navCover = tab.navCover.clearVisualMissed()
                         }
                     }
                     // 0.3.20：首帧未提交时进度条不消失（停在最后一格）；进度长时间不动时切不定态。
@@ -2553,7 +2720,9 @@ fun BrowserScreen(
                         onStartEdit = { startEditing() },
                         onSecurity = { sheet = Sheet.SHIELD },
                         onReload = { if (progress in 0.01f..0.99f) stopIn(tab) else reloadIn(tab) },
-                        onBack = { goBackIn(tab) },
+                        // 0.3.22：工具栏后退与系统返回键 / 胶囊后退走同一决策入口
+                        // （TabBackPolicy.decideWithNavigation + goBackIn），不再直接调 goBackIn。
+                        onBack = { dispatchCapsule(com.seleneling.browser.settings.CapsuleAction.BACK) },
                         onForward = {
                             if (showHome && hasPage) tab.showHome = false else goForwardIn(tab)
                         },
@@ -3026,7 +3195,7 @@ fun BrowserScreen(
                             isIncognito = isIncognito,
                             desktopMode = tab.desktopMode || settings.desktopModePolicy == DesktopModePolicy.ALWAYS,
                             siteProtection = hasPage && settings.isProtectionActive(currentHost),
-                            hasPage = hasPage && route == null && !showHome,
+                            hasPage = menuHasPage,
                             nightMode = settings.nightMode,
                             noImages = settings.noImages,
                             include039Cells = true,
@@ -3038,7 +3207,9 @@ fun BrowserScreen(
                             includeTranslateCell = true,
                             translating = tabTranslateStates[tab.id]?.active == true,
                             // 0.3.21：与 onAddBookmark 同一口径（findByUrl 精确匹配），菜单打开时实时查
-                            isBookmarked = bookmarkRepo.findByUrl(currentUrl) != null,
+                            // 0.3.22：主页上强制 false——tab.url 仍是上一页地址，不能把上一页的收藏状态带到主页
+                            isBookmarked = menuHasPage && bookmarkRepo.findByUrl(currentUrl) != null,
+                            isHome = showHome,
                         ),
                         MainMenuActions(
                             onIncognito = {
@@ -3065,14 +3236,19 @@ fun BrowserScreen(
                             onFindInPage = { sheet = null; showFind = true; finder.attach() },
                             onAddBookmark = {
                                 sheet = null
-                                // 0.3.21：已收藏时点菜单取消书签，否则打开编辑器新增；与菜单显示同一口径
-                                val existing = bookmarkRepo.findByUrl(currentUrl)
-                                if (existing != null) {
-                                    bookmarkRepo.remove(existing.id)
-                                    toast(context, "已取消书签")
-                                } else bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.add(
-                                    pageTitle, currentUrl, isFavorite = true,
-                                )
+                                if (showHome) {
+                                    // 0.3.22：主页没有当前页面，点书签格开空白编辑器新增；不删上一页的书签
+                                    bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.add("", "", isFavorite = true)
+                                } else {
+                                    // 0.3.21：已收藏时点菜单取消书签，否则打开编辑器新增；与菜单显示同一口径
+                                    val existing = bookmarkRepo.findByUrl(currentUrl)
+                                    if (existing != null) {
+                                        bookmarkRepo.remove(existing.id)
+                                        toast(context, "已取消书签")
+                                    } else bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.add(
+                                        pageTitle, currentUrl, isFavorite = true,
+                                    )
+                                }
                             },
                             onNightMode = {
                                 val on = !settings.nightMode
@@ -3358,8 +3534,13 @@ fun BrowserScreen(
                             bookmarkRepo.updateBookmark(req.id, title, url, favorite)
                             toast(context, "已保存")
                         } else {
-                            bookmarkRepo.add(title, url, favorite = favorite)
-                            toast(context, "已添加到收藏")
+                            // 0.3.22：空白弹窗里手填了已收藏的网址时不重复添加
+                            if (bookmarkRepo.findByUrl(url) != null) {
+                                toast(context, "该网址已在收藏中")
+                            } else {
+                                bookmarkRepo.add(title, url, favorite = favorite)
+                                toast(context, "已添加到收藏")
+                            }
                         }
                     },
                 )
