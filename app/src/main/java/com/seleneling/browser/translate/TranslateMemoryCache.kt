@@ -4,6 +4,9 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 0.3.14：按站点 + 目标语言持久化的翻译记忆 LRU 缓存。
@@ -11,15 +14,27 @@ import java.net.URI
  * - 命中已翻译文本时直接回填，无需重复请求翻译接口；
  * - 带站点上限（40）与单站条目上限（400）的 LRU 淘汰；
  * - 无痕模式由调用方严格绕过，绝不读也不写本缓存。
+ *
+ * 0.3.23：写盘节流——[putAll] 只改内存并记脏，空闲 [FLUSH_DELAY_MS] 后由
+ * 后台线程写一次，[flush] 在页翻译结束时立即写；写盘在锁内做（频率已从
+ * 每批一次降到空闲/页末一次），保证 reload/clearAll 后不再有陈旧写盘
+ * 覆盖导入或清空后的数据。
  */
 class TranslateMemoryCache internal constructor(
     private val file: File,
     private val maxSites: Int = MAX_SITES,
     private val maxEntriesPerSite: Int = MAX_ENTRIES_PER_SITE,
+    private val flushDelayMs: Long = FLUSH_DELAY_MS,
 ) {
     private val lock = Any()
     private val sites = LinkedHashMap<String, LinkedHashMap<String, String>>(16, 0.75f, true)
     private var loaded = false
+
+    @Volatile private var dirty = false
+    private val flushScheduled = AtomicBoolean(false)
+    private val flushExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "translate-memory-flush").apply { isDaemon = true }
+    }
 
     private fun ensureLoadedLocked() {
         if (loaded) return
@@ -59,21 +74,47 @@ class TranslateMemoryCache internal constructor(
         }
     }
 
-    private fun persistLocked() {
+    /** 锁内取快照，锁外写盘。 */
+    private fun buildJsonLocked(): String {
+        val root = JSONObject()
+        sites.forEach { (siteKey, map) ->
+            val obj = JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            root.put(siteKey, obj)
+        }
+        return root.toString()
+    }
+
+    private fun writeJsonFile(json: String) {
         runCatching {
-            val root = JSONObject()
-            sites.forEach { (siteKey, map) ->
-                val obj = JSONObject()
-                map.forEach { (k, v) -> obj.put(k, v) }
-                root.put(siteKey, obj)
-            }
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(root.toString(), Charsets.UTF_8)
+            tmp.writeText(json, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
-                file.writeText(root.toString(), Charsets.UTF_8)
+                file.writeText(json, Charsets.UTF_8)
                 tmp.delete()
             }
+        }
+    }
+
+    /** 立即把脏数据写盘；无脏数据时不做任何事。页翻译结束时由调用方触发。 */
+    fun flush() {
+        synchronized(lock) {
+            if (!dirty) {
+                flushScheduled.set(false)
+                return
+            }
+            dirty = false
+            flushScheduled.set(false)
+            // 写盘在锁内：避免已取快照的陈旧写盘在 reload/clearAll 之后落地、
+            // 覆盖导入或清空后的数据。
+            writeJsonFile(buildJsonLocked())
+        }
+    }
+
+    private fun scheduleFlushLocked() {
+        if (flushScheduled.compareAndSet(false, true)) {
+            flushExecutor.schedule({ flush() }, flushDelayMs, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -111,7 +152,8 @@ class TranslateMemoryCache internal constructor(
             }
             if (changed) {
                 trimLocked()
-                persistLocked()
+                dirty = true
+                scheduleFlushLocked()
             }
         }
     }
@@ -120,13 +162,18 @@ class TranslateMemoryCache internal constructor(
         synchronized(lock) {
             loaded = true
             sites.clear()
+            dirty = false
+            flushScheduled.set(false)
             runCatching { if (file.exists()) file.delete() }
         }
     }
 
-    /** 导入后重读磁盘文件（单例缓存不会自己感知磁盘变化）。 */
+    /** 导入后重读磁盘文件（单例缓存不会自己感知磁盘变化）。丢弃脏数据，磁盘为准：
+     * 若先落盘再重读，内存里的旧条目会盖掉刚导入的文件，导致导入静默丢失。 */
     fun reload() {
         synchronized(lock) {
+            dirty = false
+            flushScheduled.set(false)
             loaded = false
             sites.clear()
         }
@@ -143,6 +190,8 @@ class TranslateMemoryCache internal constructor(
         const val MAX_SITES = 40
         const val MAX_ENTRIES_PER_SITE = 400
         const val MAX_TEXT_LENGTH = 2000
+        /** putAll 后空闲多久写一次盘。 */
+        const val FLUSH_DELAY_MS = 1500L
 
         private fun siteKey(normHost: String, lang: TranslateTargetLang): String = "$normHost|${lang.name}"
 

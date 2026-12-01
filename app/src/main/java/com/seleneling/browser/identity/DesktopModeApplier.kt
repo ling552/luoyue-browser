@@ -46,8 +46,11 @@ object DesktopModeApplier {
      * 桌面视口改写脚本。幂等，可反复注入：
      * - 把已有的 viewport meta 改写为宽视口；页面本来没有时在 head 里补一个；
      * - head 还没解析出来时轮询等 head（document-start 时机可能早于 head）；
-     * - MutationObserver 兜住解析后期 / SPA 里后加或被页面脚本改回去的 meta，
-     *   只在 content 与目标不一致时才写，避免观察回调自循环；
+     * - MutationObserver 只监听 head（viewport meta 只在 head 里），兜住解析后期 /
+     *   SPA 里后加或被页面脚本改回去的 meta，只在 content 与目标不一致时才写，
+     *   避免观察回调自循环；0.3.23：观察 head 用 childList + subtree + content
+     *   属性过滤，不再整文档 subtree 监听；meta 节点引用缓存起来（isConnected
+     *   失效时才重新查），不再每次全文档 querySelectorAll；
      * - 只在主框架跑，iframe 的 viewport meta 不影响布局。
      * 注意：不要在这里写块注释，JS 字符串里的斜杠星号会与 Kotlin 注释冲突，
      * 也不要加 window.__lyDesktopViewport 这类一次性守卫——evaluateJavascript
@@ -59,22 +62,31 @@ object DesktopModeApplier {
             (function(){
               if (window.top !== window) return;
               var TARGET = 'width=$w';
+              var cachedMeta = null;
+              function findMeta(){
+                if (cachedMeta && cachedMeta.isConnected) return cachedMeta;
+                var head = document.head;
+                var m = head ? head.querySelector('meta[name="viewport"]') : null;
+                if (!m) m = document.querySelector('meta[name="viewport"]');
+                cachedMeta = m;
+                return m;
+              }
               function apply(){
                 try {
                   var doc = document;
                   if (!doc || !doc.documentElement) return false;
-                  var metas = doc.querySelectorAll('meta[name="viewport"]');
-                  for (var i = 0; i < metas.length; i++) {
-                    if (metas[i].getAttribute('content') !== TARGET) metas[i].setAttribute('content', TARGET);
+                  var meta = findMeta();
+                  if (meta) {
+                    if (meta.getAttribute('content') !== TARGET) meta.setAttribute('content', TARGET);
+                    return true;
                   }
-                  if (metas.length === 0) {
-                    var head = doc.head || doc.getElementsByTagName('head')[0];
-                    if (!head) return false;
-                    var m = doc.createElement('meta');
-                    m.setAttribute('name', 'viewport');
-                    m.setAttribute('content', TARGET);
-                    head.appendChild(m);
-                  }
+                  var head = doc.head || doc.getElementsByTagName('head')[0];
+                  if (!head) return false;
+                  var m = doc.createElement('meta');
+                  m.setAttribute('name', 'viewport');
+                  m.setAttribute('content', TARGET);
+                  head.appendChild(m);
+                  cachedMeta = m;
                   return true;
                 } catch (e) { return false; }
               }
@@ -87,8 +99,16 @@ object DesktopModeApplier {
                 try {
                   if (!document.documentElement) { setTimeout(watch, 20); return; }
                   if (window.__lyDesktopViewportObs) return;
-                  var obs = new MutationObserver(function(){ apply(); });
-                  obs.observe(document.documentElement, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']});
+                  var head = document.head;
+                  var obs = new MutationObserver(function(){
+                    if (!head) {
+                      var h = document.head;
+                      if (h) { head = h; obs.disconnect(); obs.observe(head, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']}); }
+                    }
+                    apply();
+                  });
+                  if (head) obs.observe(head, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']});
+                  else obs.observe(document.documentElement, {childList: true});
                   window.__lyDesktopViewportObs = obs;
                 } catch (e) {}
               }

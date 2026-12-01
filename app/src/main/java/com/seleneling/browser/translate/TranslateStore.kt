@@ -63,6 +63,20 @@ class TranslateStore internal constructor(
         refresh()
     }
 
+    /** 0.3.23：MyMemory 邮箱（可选，de 参数）。空白表示清除；格式不对不保存，返回 false。 */
+    fun setMyMemoryEmail(email: String?): Boolean {
+        val trimmed = email?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            prefs.edit().remove(K_MYMEMORY_EMAIL).apply()
+            refresh()
+            return true
+        }
+        if (!isValidMyMemoryEmail(trimmed)) return false
+        prefs.edit().putString(K_MYMEMORY_EMAIL, trimmed).apply()
+        refresh()
+        return true
+    }
+
     fun savePresetOverride(providerId: String, baseUrl: String, model: String, apiKey: String?): Boolean {
         if (apiKey != null && !keyStore.saveKey(providerId, apiKey)) return false
         val overrides = loadOverrides().toMutableMap()
@@ -163,6 +177,8 @@ class TranslateStore internal constructor(
         val customMarkHex = TranslateMarkColor.normalizeHex(prefs.getString(K_CUSTOM_MARK_COLOR, null))
         val autoDynamic = prefs.getBoolean(K_AUTO_TRANSLATE_DYNAMIC, true)
         val rememberSite = prefs.getBoolean(K_REMEMBER_SITE_TRANSLATIONS, true)
+        val myMemoryEmail = prefs.getString(K_MYMEMORY_EMAIL, null)?.trim()
+            ?.takeIf { isValidMyMemoryEmail(it) }
         return TranslateConfig(
             activeEngineId = active,
             displayMode = mode,
@@ -172,6 +188,7 @@ class TranslateStore internal constructor(
             customMarkColorHex = customMarkHex,
             autoTranslateDynamic = autoDynamic,
             rememberSiteTranslations = rememberSite,
+            myMemoryEmail = myMemoryEmail,
             providers = allProviders,
             configuredKeyIds = configured,
         )
@@ -248,6 +265,7 @@ class TranslateStore internal constructor(
         private const val K_CUSTOM_MARK_COLOR = "custom_mark_color"
         private const val K_AUTO_TRANSLATE_DYNAMIC = "auto_translate_dynamic"
         private const val K_REMEMBER_SITE_TRANSLATIONS = "remember_site_translations"
+        private const val K_MYMEMORY_EMAIL = "mymemory_email"
         private const val K_OVERRIDES = "preset_overrides"
         private const val K_CUSTOM = "custom_providers"
 

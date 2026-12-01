@@ -50,6 +50,7 @@ import com.seleneling.browser.translate.ConnectionTestResult
 import com.seleneling.browser.translate.FreeTranslateEngine
 import com.seleneling.browser.translate.PageTranslateState
 import com.seleneling.browser.translate.TranslateConfig
+import com.seleneling.browser.translate.isValidMyMemoryEmail
 import com.seleneling.browser.translate.TranslateDisplayMode
 import com.seleneling.browser.translate.TranslateProtocol
 import com.seleneling.browser.translate.MarkCssPalette
@@ -97,6 +98,7 @@ fun TranslateSettingsScreen(
     onChangeCustomMarkColor: (String?) -> Unit = {},
     onChangeAutoTranslateDynamic: (Boolean) -> Unit = {},
     onChangeRememberSiteTranslations: (Boolean) -> Unit = {},
+    onChangeMyMemoryEmail: (String) -> Unit = {},
     memoryStats: Pair<Int, Int> = 0 to 0,
     onClearMemory: () -> Unit = {},
     onSavePreset: (providerId: String, baseUrl: String, model: String, apiKey: String?) -> Boolean,
@@ -212,6 +214,41 @@ fun TranslateSettingsScreen(
                         RadioDot(selected = selected)
                     }
                     if (idx < FreeTranslateEngine.entries.lastIndex) SettingsDivider()
+                }
+            }
+
+            // 0.3.23：MyMemory 邮箱（可选，de 参数）：填了可将每日免费额度从约 5000 字提升至约 50000 字。
+            if (config.activeEngineId == FreeTranslateEngine.MYMEMORY.id) {
+                var email by remember(config.myMemoryEmail) { mutableStateOf(config.myMemoryEmail.orEmpty()) }
+                var emailError by remember { mutableStateOf<String?>(null) }
+                SettingsCard(Modifier.padding(top = 8.dp)) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { v ->
+                                email = v
+                                emailError = when {
+                                    v.isBlank() -> null
+                                    !isValidMyMemoryEmail(v) -> "邮箱格式不正确"
+                                    else -> null
+                                }
+                                if (emailError == null) onChangeMyMemoryEmail(v)
+                            },
+                            singleLine = true,
+                            label = { Text("MyMemory 邮箱（可选）") },
+                            placeholder = { Text("name@example.com") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "仅用于 MyMemory 接口的 de 参数；填写后每日免费额度约从 5000 字提升至 50000 字，留空则不填。",
+                            color = LyTextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                        emailError?.let {
+                            Text(it, color = DangerColor, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
                 }
             }
 

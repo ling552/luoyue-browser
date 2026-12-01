@@ -102,7 +102,9 @@ class Release0314Test {
             val hits = cache.lookup("github.com", TranslateTargetLang.ZH_CN, listOf("Home", "Projects", "Feed"))
             assertEquals(mapOf(0 to "首页", 2 to "订阅"), hits)
 
-            // Reload from disk verifies persistence
+            // Reload from disk verifies persistence（0.3.23 起 putAll 只记脏、
+            // 需显式 flush 才落盘，页翻译结束时由调用方 flush）。
+            cache.flush()
             val reloaded = TranslateMemoryCache(file, maxSites = 2, maxEntriesPerSite = 2)
             assertEquals(mapOf(0 to "首页"), reloaded.lookup("github.com", TranslateTargetLang.ZH_CN, listOf("Home")))
 

@@ -90,6 +90,8 @@ import com.seleneling.browser.settings.DesktopModePolicy
 import com.seleneling.browser.settings.SettingsStore
 import com.seleneling.browser.settings.planBrowsingDataClear
 import com.seleneling.browser.tab.BrowserTab
+import com.seleneling.browser.tab.TabGroup
+import com.seleneling.browser.tab.TabGroups
 import com.seleneling.browser.tab.TabSelection
 import com.seleneling.browser.tab.TabSleepPolicy
 import com.seleneling.browser.tab.TabsStore
@@ -133,6 +135,7 @@ import com.seleneling.browser.ui.pages.HistoryPage
 import com.seleneling.browser.ui.pages.ReadingListPage
 import com.seleneling.browser.ui.pages.RecentPage
 import com.seleneling.browser.ui.scripts.ScriptManagerFlow
+import com.seleneling.browser.ui.tabs.TabGroupManageDialog
 import com.seleneling.browser.ui.tabs.TabOverview
 import com.seleneling.browser.ui.settings.SettingsActions
 import com.seleneling.browser.ui.settings.SettingsOption
@@ -211,6 +214,9 @@ private enum class Sheet { MENU, SHIELD, TEXT_SIZE, SITE_ADBLOCK }
 
 /** 0.3.20：全屏双击返回的时间窗口（毫秒）——2 秒内按两次返回键才退出全屏。 */
 private const val FULLSCREEN_BACK_DOUBLE_MS = 2_000L
+
+/** 0.3.23：渲染进程死亡诊断记录的风暴去重窗口——共享渲染进程下一死全死，各标签回调几乎同时到达，5 秒内只记一条。 */
+private const val RENDER_GONE_LOG_BURST_MS = 5_000L
 
 /**
  * 0.3.20：全屏双击返回判定（纯逻辑，便于单测）。第一次按返回键只提示、留在全屏，
@@ -312,8 +318,12 @@ fun BrowserScreen(
     val tabsStore = remember { TabsStore(context) }
     val closedStore = remember { com.seleneling.browser.tab.RecentlyClosedStore(context) }
     val tabs = remember { mutableStateListOf<BrowserTab>() }
+    // 0.3.23：标签组（与 tabs 同一个 key "open_tabs" 落盘，保证原子一致；隐身窗口里恒为空）。
+    val groups = remember { mutableStateListOf<TabGroup>() }
     var activeId by remember { mutableStateOf<String?>(null) }
     var showOverview by remember { mutableStateOf(false) }
+    /** 0.3.23：总览页底部栏「标签组」打开的管理对话框。 */
+    var showGroupSheet by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<com.seleneling.browser.tab.PersistedTabs?>(null) }
     var restoreRemember by remember { mutableStateOf(false) }
     var backgroundHintId by remember { mutableStateOf<String?>(null) }
@@ -333,18 +343,21 @@ fun BrowserScreen(
     var pageSource by remember { mutableStateOf<com.seleneling.browser.source.PageSource?>(null) }
     val hitBridges = remember { mutableMapOf<String, com.seleneling.browser.contextmenu.HitBridge>() }
 
-    fun makeTab(inheritFrom: BrowserTab? = null): BrowserTab {
+    fun makeTab(inheritFrom: BrowserTab? = null, groupId: String? = null): BrowserTab {
         val home = settingsStore.current.newTabUrl()
         return BrowserTab(isIncognito = isIncognito).apply {
             // 0.3.22：从电脑模式的标签开新标签，新标签继承电脑模式（链接新标签 / 新窗口同理）；
             // 点「+」开的空白新标签不传打开者，保持默认手机版（策略为「始终电脑版」时
             // applyIdentity 仍会强制桌面，不受这里影响）。
             if (inheritFrom != null) desktopMode = inheritFrom.desktopMode
+            // 0.3.23：从组内标签开新标签（链接新标签 / 新窗口）继承分组；显式 groupId 优先于
+            // 继承；隐身标签永不进组；点「+」开的空白新标签不传打开者，保持未分组。
+            if (!isIncognito) this.groupId = groupId ?: inheritFrom?.groupId
             if (home != null) { pendingUrl = home; showHome = false }
         }
     }
     fun tabFromPersisted(t: com.seleneling.browser.tab.PersistedTab): BrowserTab =
-        BrowserTab(t.id, t.url, t.title, isIncognito = false, openerId = t.openerId).apply {
+        BrowserTab(t.id, t.url, t.title, isIncognito = false, openerId = t.openerId, groupId = t.groupId.ifBlank { null }).apply {
             pendingUrl = t.url.ifBlank { null }
             showHome = t.showHome || t.url.isBlank()
             pendingScrollY = t.scrollY
@@ -355,7 +368,10 @@ fun BrowserScreen(
             val saved = tabsStore.load()
             when (val plan = com.seleneling.browser.tab.RestoreLogic.plan(settingsStore.current.restorePolicy, saved, false)) {
                 is com.seleneling.browser.tab.StartPlan.RestoreNow -> {
-                    plan.state.tabs.forEach { tabs += tabFromPersisted(it) }
+                    // 0.3.23：先恢复分组，再恢复标签；groupId 指向不存在的组 → 归未分组；空组保留。
+                    groups.addAll(plan.state.groups)
+                    val cleanTabs = com.seleneling.browser.tab.TabGroups.sanitizeTabGroupIds(plan.state.tabs, plan.state.groups)
+                    cleanTabs.forEach { tabs += tabFromPersisted(it) }
                     activeId = tabs.getOrNull(plan.state.activeIndex)?.id
                 }
                 is com.seleneling.browser.tab.StartPlan.Ask -> pendingRestore = plan.state
@@ -532,7 +548,7 @@ fun BrowserScreen(
         tabs.forEach { captureWebState(it) }
         if (isIncognito) return
         if (pendingRestore != null) return
-        tabsStore.save(tabs, activeId)
+        tabsStore.save(tabs, activeId, groups)
     }
     persistOnStop[0] = {
         persistTabs()
@@ -565,7 +581,11 @@ fun BrowserScreen(
         pendingRestore = null
         val keep = tabs.toList()
         val freshHome = keep.size == 1 && !keep[0].hasPage && keep[0].webView == null
-        val restored = held.tabs.map { tabFromPersisted(it) }
+        // 0.3.23：恢复询问卡片里确认的分组（groupId 指向不存在的组 → 归未分组；空组保留）。
+        groups.clear()
+        groups.addAll(held.groups)
+        val cleanTabs = com.seleneling.browser.tab.TabGroups.sanitizeTabGroupIds(held.tabs, held.groups)
+        val restored = cleanTabs.map { tabFromPersisted(it) }
         tabs.clear()
         tabs.addAll(restored)
         if (freshHome) {
@@ -589,7 +609,8 @@ fun BrowserScreen(
         t.pendingUrl = url
         t.url = url
         t.openerId = activeTab().id
-        tabs += t
+        // 0.3.23：从组内标签开出的新标签继承分组，插到组内最后一页之后（不是列表末尾）。
+        if (t.groupId != null) tabs.add(TabGroups.insertIndexForGroup(tabs, t.groupId!!), t) else tabs += t
         if (background) {
             persistTabs()
             backgroundHintId = t.id
@@ -1012,19 +1033,23 @@ fun BrowserScreen(
     }
     fun stopIn(t: BrowserTab) { t.navCover = t.navCover.onStop(); t.webView?.stopLoading() }
 
-    /** 0.3.22：空白确认后的自动重载（上限见 NavCover.MAX_AUTO_RELOADS）。与手动刷新不同：
-     * 自动重载重新盖板、重新武装兜底（NavCover.onAutoReload），且不走 expectNav(RELOAD)，
-     * 否则重载的那一次再空白就没有任何兜底；计数保留在 reloadCount 里，手动刷新才清零。 */
+    /** 0.3.23：空白确认后的自动重载（每个导航链最多一次，见 NavCover.MAX_AUTO_RELOADS）。
+     * 与手动刷新一样走 RELOAD 意图：不重新盖板、不重新武装兜底——重载的那一次
+     * finished 会清零、兜底不再武装；计数保留在 reloadCount 里，手动刷新才清零。
+     * 0.3.22 的做法（onAutoReload：重新盖板、重新武装兜底、预算 2 次）是退化点：
+     * 重载 abort 在途请求、越重载越慢，一次导航最多变 3 次加载，已删。 */
     fun reloadAfterBlank(t: BrowserTab) {
         val view = t.webView ?: return
         if (t.navCover.reloadCount >= com.seleneling.browser.tab.NavCover.MAX_AUTO_RELOADS) return
         t.navCover = t.navCover.markReloadAttempted()
-        t.navCover = t.navCover.onAutoReload(android.os.SystemClock.uptimeMillis())
+        expectNav(t, com.seleneling.browser.tab.NavCover.NavIntent.RELOAD)
         view.reload()
     }
 
     /** 0.3.22：用空白探针查一次页面是否真有内容。返回 true = 空白，false = 有内容，
-     * null = 探不到（JS 没回 / 超时 / 格式不对）——未知时按「有内容」处理，绝不凭未知重载。 */
+     * null = 探不到（JS 没回 / 超时 / 格式不对）——未知时按「有内容」处理，绝不凭未知重载。
+     * 0.3.23：探针只在 visual-ready 漏信号兜底触发后调用一次（见 visualMissed 的
+     * LaunchedEffect），不再每次导航后复查。 */
     suspend fun probeBlank(view: WebView): Boolean? {
         val signals = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
             kotlinx.coroutines.suspendCancellableCoroutine<com.seleneling.browser.ui.BlankProbe.Signals?> { cont ->
@@ -1036,45 +1061,6 @@ fun BrowserScreen(
             }
         } ?: return null
         return com.seleneling.browser.ui.BlankProbe.isBlank(signals)
-    }
-
-    /** 0.3.22：回调风格的空白复查（供非协程的回调里用）：探到空白 → 强制重绘后 500ms 再探一次，
-     * 仍空白且自动重载还有预算 → 自动重载。两次探针之间给 SPA 异步渲染留宽限。 */
-    fun checkBlankThenReload(t: BrowserTab, view: WebView, expectedUrl: String?) {
-        if (t.webView !== view) return
-        if (expectedUrl != null && view.url != expectedUrl) return
-        view.evaluateJavascript(com.seleneling.browser.ui.BlankProbe.PROBE_JS) { raw ->
-            if (t.webView !== view) return@evaluateJavascript
-            if (expectedUrl != null && view.url != expectedUrl) return@evaluateJavascript
-            val signals = com.seleneling.browser.ui.BlankProbe.parse(raw) ?: return@evaluateJavascript
-            if (!com.seleneling.browser.ui.BlankProbe.isBlank(signals)) return@evaluateJavascript
-            view.invalidate()
-            view.postInvalidateOnAnimation()
-            view.postDelayed({
-                if (t.webView !== view) return@postDelayed
-                if (expectedUrl != null && view.url != expectedUrl) return@postDelayed
-                view.evaluateJavascript(com.seleneling.browser.ui.BlankProbe.PROBE_JS) { raw2 ->
-                    if (t.webView !== view) return@evaluateJavascript
-                    val s2 = com.seleneling.browser.ui.BlankProbe.parse(raw2) ?: return@evaluateJavascript
-                    if (!com.seleneling.browser.ui.BlankProbe.isBlank(s2)) return@evaluateJavascript
-                    reloadAfterBlank(t)
-                }
-            }, 500L)
-        }
-    }
-
-    /** 0.3.22：揭开后延迟复查——visual-ready 会在白壳上触发（postVisualStateCallback 只保证
-     * 调用那一刻的 DOM 能画，SPA 首屏内容要等 JS 执行、数据回来才渲染），揭开后 1.2 秒用空白
-     * 探针验一次，空白则重载。守卫：同一 WebView、同一地址、视觉状态仍是本次就绪、没盖板、
-     * 没在走 visualMissed 兜底——期间新导航开始会把 visualReady 清零，复查自动作废。 */
-    fun schedulePostReadyBlankCheck(t: BrowserTab, view: WebView) {
-        val expectedUrl = view.url
-        view.postDelayed({
-            if (t.webView !== view) return@postDelayed
-            if (expectedUrl != null && view.url != expectedUrl) return@postDelayed
-            if (!t.navCover.visualReady || t.navCover.covering || t.navCover.visualMissed) return@postDelayed
-            checkBlankThenReload(t, view, expectedUrl)
-        }, 1_200L)
     }
 
     /** 0.3.7：登录后的跳转 → 需要时弹保存卡片（设计稿 42）。只在当前标签、https、普通窗口。 */
@@ -1249,6 +1235,7 @@ fun BrowserScreen(
                         pageCssBg = null
                     }
                     t.renderCrashed = false
+                    t.renderKilled = false
                 },
                 onPageFinished = { v, url ->
                     val finishedUrlEarly = url ?: v.url
@@ -1323,13 +1310,14 @@ fun BrowserScreen(
                 },
                 onVisualStateReady = {
                     // 0.3.21：视觉状态已就绪，内容可在下一帧画出来——揭开盖板的主信号。
+                    // 0.3.23：visual-ready 本身已是「内容可画」的信号，不再揭开后 1.2 秒
+                    // 用空白探针复查——慢页面首帧多是骨架屏，1.2 秒内容还没到就判空白→
+                    // 整页重载→重载又从零拉数据→再误判→再重载，一次导航最多变 3 次加载，
+                    // 是全局退化点（schedulePostReadyBlankCheck / checkBlankThenReload 已删）。
+                    // 空白探针只在 visual-ready 漏信号兜底触发后探一次（见 visualMissed
+                    // 的 LaunchedEffect），SPA 内跳的 visual-ready 同样不进探针。
                     t.navCover = t.navCover.onVisualStateReady()
                     t.webView?.let { wv -> wv.invalidate(); wv.postInvalidateOnAnimation() }
-                    // 0.3.22：揭开后延迟复查——visual-ready 会在白壳上触发（只保证调用那一刻的
-                    // DOM 能画，SPA 首屏要等 JS 执行、数据回来才渲染），揭开后 1.2 秒用空白探针
-                    // 验一次（抓白壳情形），空白则重载。SPA 内跳也走这条路：doUpdateVisitedHistory
-                    // 的 visual-state 申请到达后同样复查。
-                    t.webView?.let { wv -> schedulePostReadyBlankCheck(t, wv) }
                 },
                 onCreateWindow = { _, resultMsg ->
                     // 0.3.21：target=_blank / window.open()——建新标签页，把新 WebView 交给 transport。
@@ -1341,7 +1329,8 @@ fun BrowserScreen(
                     // 必须清掉 pendingUrl，否则 ensureWebView 会先加载新标签页地址、与 transport 打架。
                     nt.pendingUrl = null
                     nt.openerId = activeTab().id
-                    tabs += nt
+                    // 0.3.23：新窗口继承打开者分组，插到组内最后一页之后。
+                    if (nt.groupId != null) tabs.add(TabGroups.insertIndexForGroup(tabs, nt.groupId!!), nt) else tabs += nt
                     val newView = ensureWebView(nt)
                     val transport = resultMsg.obj as android.webkit.WebView.WebViewTransport
                     transport.setWebView(newView)
@@ -1544,6 +1533,50 @@ fun BrowserScreen(
     fun newTab() {
         val t = makeTab()
         tabs += t
+        switchTo(t)
+        showOverview = false
+    }
+
+    // —— 0.3.23 标签组操作 ——
+    fun updateGroups(next: List<TabGroup>) {
+        groups.clear()
+        groups.addAll(next)
+        persistTabs()
+    }
+
+    fun createTabGroup(name: String, colorArgb: Int) {
+        groups += TabGroups.create(name, colorArgb)
+        persistTabs()
+    }
+
+    fun renameTabGroup(group: TabGroup, name: String) { updateGroups(TabGroups.rename(groups, group.id, name)) }
+
+    fun recolorTabGroup(group: TabGroup, colorArgb: Int) { updateGroups(TabGroups.recolor(groups, group.id, colorArgb)) }
+
+    fun toggleTabGroupCollapsed(group: TabGroup) { updateGroups(TabGroups.toggleCollapsed(groups, group.id)) }
+
+    /** 解散分组：组内标签保留、groupId 清空。 */
+    fun dissolveTabGroup(group: TabGroup) { updateGroups(TabGroups.dissolve(groups, tabs, group.id)) }
+
+    /**
+     * 关闭分组内全部标签：逐个走 [closeTab]（closeTab 声明在后，走延后绑定；
+     * 撤销复用 promptUndoOnCloseTab，开启撤销时只有最后一个可撤销，
+     * 其余按单关逻辑立即落盘）；组本身保留为空组。
+     */
+    fun closeTabGroup(group: TabGroup) {
+        TabGroups.tabsInGroup(tabs, group.id).forEach { laterCloseTab[0]?.invoke(it) }
+    }
+
+    fun moveTabToGroup(tab: BrowserTab, groupId: String?) {
+        if (isIncognito || tab.isIncognito) return
+        if (groupId != null) TabGroups.moveIn(tab, groupId) else TabGroups.moveOut(tab)
+        persistTabs()
+    }
+
+    /** 在组内新建标签：插到组内最后一页之后并切过去。 */
+    fun newTabInGroup(group: TabGroup) {
+        val t = makeTab(groupId = group.id)
+        tabs.add(TabGroups.insertIndexForGroup(tabs, group.id), t)
         switchTo(t)
         showOverview = false
     }
@@ -1770,21 +1803,59 @@ fun BrowserScreen(
         tabTranslateStates.remove(tab.id)
     }
 
+    /** 0.3.23：内存紧张时销毁后台标签的 WebView。先保存前进后退栈、把当前地址留进 pendingUrl，
+     * 切回该标签时按原样重建并加载。当前标签不动；后台标签本就处于休眠态，只丢少量状态。
+     * 不依赖 NavCover 的空白探针预算（第 3 项会把预算改回 1 次、删每次导航后复查），
+     * 这里只管内存释放。 */
+    fun releaseBackgroundWebViews() {
+        tabs.filter { it.id != activeId && it.webView != null }.forEach { t ->
+            runCatching { captureWebState(t) }
+            if (t.pendingUrl == null && t.hasPage) t.pendingUrl = t.url
+            destroyTabWebView(t)
+        }
+        reportWebViews()
+    }
+
+    /** 0.3.23：渲染进程死亡诊断记录。共享渲染进程下一死全死，各标签回调几乎同时到达，
+     * [RENDER_GONE_LOG_BURST_MS] 内的风暴只记一条（标签数能反映波及面）。隐身标签不记主机名。 */
+    var lastRenderGoneLoggedAt by remember { mutableStateOf(0L) }
+    fun logRenderGone(didCrash: Boolean, url: String?, autoReload: Boolean) {
+        val now = System.currentTimeMillis()
+        if (now - lastRenderGoneLoggedAt < RENDER_GONE_LOG_BURST_MS) return
+        lastRenderGoneLoggedAt = now
+        runCatching {
+            com.seleneling.browser.crash.CrashLogStore.get(context).recordRenderGone(
+                now = now,
+                didCrash = didCrash,
+                host = com.seleneling.browser.crash.CrashLogStore.redactPageUrl(url),
+                tabCount = tabs.size,
+                autoReload = autoReload,
+                incognito = isIncognito,
+            )
+        }
+    }
+
     fun handleRenderProcessGone(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail? = null) {
         val tab = tabs.firstOrNull { it.webView === view }
         if (tab == null) {
             // 对不上任何标签：只卸下并销毁这个 view，绝不改当前标签里还活着的 WebView
             (view.parent as? ViewGroup)?.removeView(view)
             runCatching { view.stopLoading(); view.destroy() }
+            logRenderGone(detail?.didCrash() ?: true, null, false)
             return
         }
         val now = System.currentTimeMillis()
         // 0.3.21：区分真崩溃与被系统杀掉（didCrash()==false 是系统因内存不足杀掉渲染进程，
         // 快速上滑时最容易发生）。被杀时不自动重载——自动重载会让页面回到顶部、表单丢失，
         // 看起来就像「上滑自动重新加载」；改为显示恢复界面、等用户点重新加载。
+        // 0.3.23：kill 与 crash 分开记——kill 只记 lastRenderKillAt，不进真崩溃的 8 秒循环窗口，
+        // 一次被杀不应剥夺下一次真崩溃的自动重载；同一页面累计第 2 次真崩溃起不再自动重载
+        // （换页后重新计数），避免反复崩溃的页面自动重载死循环。
         val didCrash = detail?.didCrash() ?: true
-        val crashedRecently = tab.lastRenderCrashAt != null && now - tab.lastRenderCrashAt!! < com.seleneling.browser.crash.RenderProcessRecovery.LOOP_WINDOW_MS
-        android.util.Log.d("Luoyue", "render process gone tab=${tab.id} didCrash=$didCrash crashedInLast8s=$crashedRecently")
+        val priorCrashCount = if (didCrash && tab.lastCrashPageUrl == tab.url && tab.url.isNotBlank()) {
+            tab.renderCrashCount
+        } else 0
+        android.util.Log.d("Luoyue", "render process gone tab=${tab.id} didCrash=$didCrash priorCrashCount=$priorCrashCount")
         val decision = com.seleneling.browser.crash.RenderProcessRecovery.decide(
             matched = com.seleneling.browser.crash.RenderProcessRecovery.MatchedTab(
                 id = tab.id,
@@ -1795,8 +1866,17 @@ fun BrowserScreen(
             now = now,
             lastCrashAtMs = tab.lastRenderCrashAt,
             didCrash = didCrash,
+            priorCrashCount = priorCrashCount,
+            lastNotifiedAtMs = tab.lastRenderGoneNotifiedAt,
         )
-        tab.lastRenderCrashAt = now
+        if (didCrash) {
+            tab.lastRenderCrashAt = now
+            tab.lastCrashPageUrl = tab.url
+            tab.renderCrashCount = priorCrashCount + 1
+        } else {
+            tab.lastRenderKillAt = now
+        }
+        if (decision.notify) tab.lastRenderGoneNotifiedAt = now
         tab.navCover = tab.navCover.onRenderProcessGone()
         // 0.3.15：渲染进程退出前先保存当前滚动位置与页面状态，否则新 WebView 重载后回到顶部、表单清空。
         // saveState 读的是浏览器进程侧的前进后退栈，渲染进程已死也不影响；失败时只丢状态，不阻塞恢复。
@@ -1805,7 +1885,9 @@ fun BrowserScreen(
         destroyTabWebView(tab)
         tab.pendingUrl = decision.pendingUrl
         tab.renderCrashUrl = decision.recoveryUrl
+        tab.renderKilled = !didCrash
         tab.renderCrashed = decision.showRecovery
+        logRenderGone(didCrash, tab.url, decision.autoReload)
         if (decision.autoReload && decision.recoveryUrl.isNotEmpty()) {
             val fresh = ensureWebView(tab)
             val restoredHistory = runCatching { fresh.copyBackForwardList().size > 0 }.getOrDefault(false)
@@ -1815,15 +1897,33 @@ fun BrowserScreen(
             }
             tab.renderCrashed = false
             // 0.3.21：真崩溃自动重载时给用户一个轻提示（否则页面突然回到顶部、原因不明）。
-            toast(context, "页面崩溃，已自动重新加载")
+            // 0.3.23：同一标签 30 秒内重复死亡只提示一次。
+            if (decision.notify) toast(context, "页面崩溃，已自动重新加载")
         }
         if (tab.id == activeId) webSnapshot = null
         reportWebViews()
     }
 
+    // 0.3.23：内存紧张时主动释放后台标签 WebView（见 releaseBackgroundWebViews）。
+    DisposableEffect(context) {
+        val appContext = context.applicationContext
+        val callbacks = object : android.content.ComponentCallbacks2 {
+            override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+            override fun onLowMemory() { releaseBackgroundWebViews() }
+            override fun onTrimMemory(level: Int) {
+                if (com.seleneling.browser.tab.TabMemoryPolicy.shouldReleaseBackgroundWebViews(level)) {
+                    releaseBackgroundWebViews()
+                }
+            }
+        }
+        appContext.registerComponentCallbacks(callbacks)
+        onDispose { appContext.unregisterComponentCallbacks(callbacks) }
+    }
+
     fun reloadAfterRenderCrash() {
         val tab = activeTab()
         tab.renderCrashed = false
+        tab.renderKilled = false
         val url = tab.renderCrashUrl.ifBlank { tab.url }
         if (url.isBlank()) return
         val view = tab.webView ?: ensureWebView(tab)
@@ -2372,16 +2472,9 @@ fun BrowserScreen(
         if (pullRefreshing && progress !in 0.01f..0.99f) { delay(700); pullRefreshing = false }
     }
     LaunchedEffect(pullRefreshing) { if (pullRefreshing) { delay(10_000); pullRefreshing = false } }
-    /** 0.3.20：加载进度超过 2 秒不动（服务器响应慢，Chromium 进度回调停在约 10%），
-     * 进度条切不定态，表示“正在等待响应”，而不是冻住。进度一动就复位。 */
-    var progressStalled by remember { mutableStateOf(false) }
-    LaunchedEffect(progress) {
-        progressStalled = false
-        if (progress in 0.01f..0.99f) {
-            delay(2_000)
-            progressStalled = true
-        }
-    }
+    // 0.3.23：进度条永远只渲染确定态——进度长时间不动也不切不定态（0.3.20 的 2 秒
+    // LaunchedEffect 检测与不定态分支已删）；「正在等待响应」如需提示只用文字，
+    // 绝不切条的形态。
     IslandAutoCollapseEffect(
         islandMode = islandMode,
         collapseAllowed = collapseAllowed,
@@ -2582,12 +2675,8 @@ fun BrowserScreen(
                             val wait = tab.navCover.nextPollDelay(android.os.SystemClock.uptimeMillis())
                             kotlinx.coroutines.delay(wait)
                             tab.navCover = tab.navCover.tick(android.os.SystemClock.uptimeMillis())
-                            // 0.3.22：20 秒超时揭开后同样做一次空白复查——此前超时揭开后没有任何
-                            // 后续动作，白页就一直白着，只能手动刷新。
-                            if (tab.navCover.timeoutUncovered) {
-                                tab.navCover = tab.navCover.clearTimeoutUncovered()
-                                tab.webView?.let { v -> checkBlankThenReload(tab, v, v.url) }
-                            }
+                            // 0.3.23：20 秒超时只揭开、不重载、不探空白（此前超时揭开后做一次
+                            // 空白复查，白页就重载；超时本身多是网络慢，重载只会更慢）。
                         }
                     }
                     // 0.3.21：visual-ready 漏信号兜底已揭开盖板（NavCover.tick 置 visualMissed）——
@@ -2600,21 +2689,32 @@ fun BrowserScreen(
                     // video）：有内容 → 清掉标记，不重载；空白 → 强制重绘后 500ms 再探一次
                     // （给 SPA 异步渲染留宽限），仍空白 → 自动重载（每个导航链最多两次，
                     // 自动重载重新盖板、重新武装兜底）。探不到（未知）时不重载。
+                    // 0.3.23：兜底触发后才探一次空白，且必须 finished==true、距完成 ≥ 4 秒
+                    // （NavCover.BLANK_PROBE_MIN_FINISH_AGE_MS，慢页面首帧多是骨架屏，过早
+                    // 探空白会误判重载）；只探一次，不再探两次；自动重载预算改回每个导航链
+                    // 最多 1 次，重载不再重新盖板、不再重新武装兜底。探不到（未知）时不重载。
                     LaunchedEffect(tab.id, tab.navCover.visualMissed) {
                         if (!tab.navCover.visualMissed) return@LaunchedEffect
                         val view = tab.webView ?: return@LaunchedEffect
+                        // 门：必须是已完成的导航（finished==true）且距完成满 4 秒——
+                        // 兜底在完成 + 2.5 秒触发，再等约 1.5 秒才探；finishedAt 拿不到
+                        // （0）时无法确认已满 4 秒，按「不重载」处理。
+                        val finishedAt = tab.navCover.finishedAt
+                        if (!tab.navCover.finished || finishedAt <= 0L) {
+                            tab.navCover = tab.navCover.clearVisualMissed()
+                            return@LaunchedEffect
+                        }
+                        val ageMs = android.os.SystemClock.uptimeMillis() - finishedAt
+                        if (ageMs < com.seleneling.browser.tab.NavCover.BLANK_PROBE_MIN_FINISH_AGE_MS) {
+                            kotlinx.coroutines.delay(
+                                com.seleneling.browser.tab.NavCover.BLANK_PROBE_MIN_FINISH_AGE_MS - ageMs,
+                            )
+                        }
+                        if (!tab.navCover.visualMissed) return@LaunchedEffect
                         view.invalidate()
                         view.postInvalidateOnAnimation()
                         val blank = probeBlank(view)
                         if (blank != true) {
-                            tab.navCover = tab.navCover.clearVisualMissed()
-                            return@LaunchedEffect
-                        }
-                        kotlinx.coroutines.delay(500L)
-                        view.invalidate()
-                        view.postInvalidateOnAnimation()
-                        val stillBlank = probeBlank(view)
-                        if (stillBlank != true) {
                             tab.navCover = tab.navCover.clearVisualMissed()
                             return@LaunchedEffect
                         }
@@ -2624,29 +2724,23 @@ fun BrowserScreen(
                             tab.navCover = tab.navCover.clearVisualMissed()
                         }
                     }
-                    // 0.3.20：首帧未提交时进度条不消失（停在最后一格）；进度长时间不动时切不定态。
+                    // 0.3.20：首帧未提交时进度条不消失（停在最后一格）。
                     // 0.3.21：门改成 visualReady——内容真正可画之前进度条不消失。
+                    // 0.3.23：永远只渲染确定态 LinearProgressIndicator(progress = { barProgress })，
+                    // 进度长时间不动也不切不定态（不定态分支已删）。
                     val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress, tab.navCover.visualReady)
                     if (barProgress != null && webVisible && !tab.renderCrashed) {
-                        if (progressStalled) {
-                            // 正在等待响应：不定态进度条。
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter)
-                                    .testTag(NavCoverSpec.PROGRESS_STALLED_TAG),
-                                color = LyAccent, trackColor = Color.Transparent,
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                progress = { barProgress },
-                                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
-                                color = LyAccent, trackColor = Color.Transparent,
-                            )
-                        }
+                        LinearProgressIndicator(
+                            progress = { barProgress },
+                            modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                            color = LyAccent, trackColor = Color.Transparent,
+                        )
                     }
                     if (tab.renderCrashed && webVisible) {
                         com.seleneling.browser.ui.crash.RenderCrashOverlay(
                             onReload = { reloadAfterRenderCrash() },
                             modifier = Modifier.fillMaxSize(),
+                            killed = tab.renderKilled,
                         )
                     }
                 },
@@ -3069,6 +3163,9 @@ fun BrowserScreen(
                     onChangeRememberSiteTranslations = { enabled ->
                         translateStore.setRememberSiteTranslations(enabled)
                     },
+                    onChangeMyMemoryEmail = { email ->
+                        translateStore.setMyMemoryEmail(email)
+                    },
                     memoryStats = remember(translateMemoryGen) { translateMemory.stats() },
                     onClearMemory = {
                         translateMemory.clearAll()
@@ -3181,10 +3278,33 @@ fun BrowserScreen(
                         showOverview = false
                         if (incognito) onOpenIncognito(null) else onOpenNormal()
                     },
-                    onTabGroups = { toast(context, "标签组将在后续版本提供") },
+                    onTabGroups = { showGroupSheet = true },
                     onWallpaper = hasWallpaper,
                     wallpaper = { WallpaperLayer(wallpaper, wallpaperImage, Modifier.fillMaxSize()) },
+                    // 0.3.23 标签组：隐身窗口不传分组（总览页内也按无分组渲染、隐藏入口）。
+                    groups = if (isIncognito) emptyList() else groups,
+                    onToggleGroupCollapsed = { toggleTabGroupCollapsed(it) },
+                    onNewTabInGroup = { newTabInGroup(it) },
+                    onRenameGroup = { g, name -> renameTabGroup(g, name) },
+                    onRecolorGroup = { g, color -> recolorTabGroup(g, color) },
+                    onDissolveGroup = { dissolveTabGroup(it) },
+                    onCloseGroup = { closeTabGroup(it) },
+                    onMoveTabToGroup = { tab, gid -> moveTabToGroup(tab, gid) },
                 )
+                // 0.3.23：标签组管理（新建分组 + 分组列表），叠在总览页之上。
+                if (showGroupSheet) {
+                    TabGroupManageDialog(
+                        groups = groups,
+                        tabCounts = tabs.filter { it.groupId != null }.groupingBy { it.groupId!! }.eachCount(),
+                        onCreate = { name, color -> createTabGroup(name, color) },
+                        onRename = { g, name -> renameTabGroup(g, name) },
+                        onRecolor = { g, color -> recolorTabGroup(g, color) },
+                        onDissolve = { dissolveTabGroup(it) },
+                        onCloseGroup = { closeTabGroup(it) },
+                        onNewTabInGroup = { newTabInGroup(it); showGroupSheet = false },
+                        onDismiss = { showGroupSheet = false },
+                    )
+                }
             }
 
             // —— 弹层 ——
@@ -3664,6 +3784,4 @@ private fun cacheMedia(context: android.content.Context, url: String, referer: S
 /** 0.3.7：盖板测试标签。 */
 object NavCoverSpec {
     const val TAG = "nav-cover"
-    /** 0.3.20：进度长时间不动时切成的不定态进度条（正在等待响应）。 */
-    const val PROGRESS_STALLED_TAG = "progress-stalled"
 }

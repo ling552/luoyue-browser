@@ -208,6 +208,8 @@ data class TranslateConfig(
     val autoTranslateDynamic: Boolean = true,
     /** 0.3.14：记住当前网站已翻译文本，下次翻译直接复用（无痕模式不读写）。 */
     val rememberSiteTranslations: Boolean = true,
+    /** 0.3.23：MyMemory 邮箱（可选，de 参数）：填了可将每日免费额度从约 5000 字提升至约 50000 字。 */
+    val myMemoryEmail: String? = null,
     val providers: List<AiProviderConfig> = PresetAiProviders.ALL,
     val configuredKeyIds: Set<String> = emptySet(),
 ) {
@@ -222,6 +224,16 @@ data class TranslateConfig(
     fun activeAiProvider(): AiProviderConfig? = providers.firstOrNull { it.id == activeEngineId }
     fun activeFreeEngine(): FreeTranslateEngine? = FreeTranslateEngine.byId(activeEngineId)
     fun hasKey(providerId: String): Boolean = providerId in configuredKeyIds
+}
+
+/** 0.3.23：MyMemory 邮箱格式校验（仅作格式检查，空白表示不填）。 */
+fun isValidMyMemoryEmail(email: String): Boolean {
+    val e = email.trim()
+    if (e.isEmpty() || e.contains(' ') || e.count { it == '@' } != 1) return false
+    val at = e.indexOf('@')
+    if (at <= 0 || at >= e.length - 1) return false
+    val domain = e.substring(at + 1)
+    return domain.contains('.') && !domain.startsWith('.') && !domain.endsWith('.')
 }
 
 /** 网页翻译运行态（供顶部菜单高亮与底部状态浮条使用）。 */

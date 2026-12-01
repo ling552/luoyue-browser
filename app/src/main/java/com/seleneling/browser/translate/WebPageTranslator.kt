@@ -27,7 +27,7 @@ class WebPageTranslator(
     private val isIncognito: Boolean = false,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(2)
+    private val pool = Executors.newFixedThreadPool(TRANSLATE_POOL_SIZE)
     private val generation = AtomicInteger(0)
     @Volatile private var bridgeToken: String = UUID.randomUUID().toString()
     @Volatile private var attachedView: WebView? = null
@@ -143,6 +143,7 @@ class WebPageTranslator(
         sessionAutoTranslate = false
         doneCount = 0
         totalCount = 0
+        memoryCache?.flush()
         emit(PageTranslateState(active = false))
         view?.let { v ->
             mainHandler.post {
@@ -236,8 +237,12 @@ class WebPageTranslator(
                     }
                     is TranslateResult.Failure -> {
                         if (cachedHits.isNotEmpty()) {
+                            // 部分命中：先应用已命中的，缺失项在 applyBatch 里因译文为空被置回未发送。
                             val partial = texts.indices.map { i -> cachedHits[i].orEmpty() }
                             applyResolvedBatch(gen, batchId, partial, cfg)
+                        } else {
+                            // 整批失败：JS 端节点状态重置为未发送（最多再试 2 次），不要永久丢失。
+                            markFailedBatch(batchId)
                         }
                         emit(
                             PageTranslateState(
@@ -252,6 +257,16 @@ class WebPageTranslator(
                         )
                     }
                 }
+            }
+        }
+
+        /** 整批失败时通知 JS 把该批已发送节点置回未发送，3 秒后重发一次（JS 内失败满 2 次放弃）。 */
+        private fun markFailedBatch(batchId: Int) {
+            mainHandler.post {
+                attachedView?.evaluateJavascript(
+                    "window.__lyTr && window.__lyTr.markFailed($batchId);",
+                    null,
+                )
             }
         }
 
@@ -282,6 +297,7 @@ class WebPageTranslator(
         @JavascriptInterface
         fun reportDone(token: String, gen: Int) {
             if (token != bridgeToken || gen != generation.get() || !active) return
+            memoryCache?.flush()
             val cfg = configProvider()
             emit(
                 PageTranslateState(
@@ -297,7 +313,9 @@ class WebPageTranslator(
     }
 
     companion object {
-        private const val MAX_BATCHES_PER_GEN = 120
+        /** 0.3.23：翻译线程池大小（JS 批内并发 + 引擎内并行共用）。 */
+        const val TRANSLATE_POOL_SIZE = 4
+        const val MAX_BATCHES_PER_GEN = 200
         private const val MAX_ITEMS_PER_BATCH = 24
         private const val MAX_BATCH_CHARS = 12_000
         const val BRIDGE_NAME = "__luoyueTranslate"
@@ -428,6 +446,7 @@ class WebPageTranslator(
         trail: m ? m[3] : '',
         raw: raw,
         state: 0,
+        fails: 0,
         wrap: null
       });
       added++;
@@ -541,6 +560,20 @@ class WebPageTranslator(
       AUTO_OBSERVE = !!enabled;
       if (AUTO_OBSERVE) startObserver(); else stopObserver();
     },
+    markFailed: function(bid) {
+      var indices = batches[bid];
+      if (!indices) return;
+      delete batches[bid];
+      var reset = 0;
+      for (var i = 0; i < indices.length; i++) {
+        var item = candidates[indices[i]];
+        if (!item || item.state !== 1) continue;
+        item.fails = (item.fails || 0) + 1;
+        item.state = item.fails >= 2 ? 3 : 0;
+        if (item.state === 0) reset++;
+      }
+      if (reset > 0) setTimeout(flushVisible, 3000);
+    },
     applyBatch: function(bid, list) {
       var indices = batches[bid];
       if (!indices) return;
@@ -550,7 +583,13 @@ class WebPageTranslator(
         for (var i = 0; i < indices.length; i++) {
           var item = candidates[indices[i]];
           var tr = list[i];
-          if (!item || !tr || item.state === 2) continue;
+          if (!item || item.state === 2) continue;
+          if (!tr) {
+            // 0.3.23：该条翻译失败（空串占位），置回未发送，3 秒后由 markFailed/滚动重发；失败满 2 次放弃。
+            item.fails = (item.fails || 0) + 1;
+            item.state = item.fails >= 2 ? 3 : 0;
+            continue;
+          }
           if (!item.node || !item.node.parentNode) continue;
           item.state = 2;
           var wrap = document.createElement('span');
@@ -597,6 +636,7 @@ class WebPageTranslator(
             item.wrap = null;
           }
           item.state = 0;
+          item.fails = 0;
         }
       } finally {
         applying = false;

@@ -23,9 +23,11 @@
         </intent>
     </queries>
 
+    <!-- 0.3.23：所有标签共用一个渲染进程，内存吃紧时系统直接杀渲染进程；先放大堆上限，配合 onTrimMemory 主动释放后台 WebView。largeHeap 不是根治（系统仍可能杀进程），只是给渲染器留余量。 -->
     <application
         android:name=".LuoYueApplication"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

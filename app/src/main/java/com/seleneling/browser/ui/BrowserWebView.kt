@@ -199,9 +199,12 @@ internal fun createBrowserWebView(
             cb.onVisitedHistory(url)
             // 0.3.22：SPA 内跳（history.pushState）不走 onPageStarted / onPageFinished，
             // 视觉状态变化完全不在现有机制覆盖内。路径确实变了（不只是 #fragment）且不是
-            // 刷新时，也申请一次视觉状态回调——到达后界面走揭开后复查（见 BrowserScreen
-            // 的 onVisualStateReady），内跳后空白同样能被探到。刷新与同文档 hash 跳转
-            // 不申请：前者会走 onPageStarted，后者页面没换。
+            // 刷新时，也申请一次视觉状态回调——到达后只标记 visualReady（揭开信号的
+            // 补位），不再进空白探针。刷新与同文档 hash 跳转不申请：前者会走 onPageStarted，
+            // 后者页面没换。
+            // 0.3.23：内跳的 visual-ready 不进探针——揭开后 1.2 秒空白复查整条链已删，
+            // visual-ready 本身就是「内容可画」的信号；兜底探空白只在整页导航的
+            // visualMissed 触发后才做，SPA 内跳不盖板、不武装兜底，自然不探。
             if (isSpaNavigation(lastVisitedUrl, url, isReload)) {
                 requestVisualState(view)
             }

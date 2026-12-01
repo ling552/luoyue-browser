@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,18 +24,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -42,6 +49,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seleneling.browser.navigation.AddressInput
 import com.seleneling.browser.tab.BrowserTab
+import com.seleneling.browser.tab.TabGroup
+import com.seleneling.browser.tab.TabGroupSection
+import com.seleneling.browser.tab.TabGroups
 import com.seleneling.browser.ui.components.Backing
 import com.seleneling.browser.ui.glass.GlassStyle
 import com.seleneling.browser.ui.glass.GlassSurface
@@ -58,6 +68,13 @@ import com.seleneling.browser.ui.theme.LyTextTertiary
  * 标签总览（设计稿 15 / 16）：标题「N 个标签页」，两列卡片（站点图标 + 标题 + 域名 + 关闭 ×，下方缩略图），
  * 当前标签主题蓝描边；底部浮动栏「完成 / ＋新建标签页 / 标签组 / 隐身」。
  * 普通与隐身标签在不同窗口（隐身是独立进程），点「隐身」会切到另一个窗口。
+ *
+ * 0.3.23 标签组（Chrome 式，总览页内分组 + 折叠，不另做独立管理页）：
+ * tabs 保持扁平列表，分组只是视图层 + 每标签一个 groupId。LazyVerticalGrid 按
+ * [TabGroups.groupedView] 分段渲染——未分组段照常两列卡片；每组一段：分组头
+ * （颜色点 + 名称 + 数量 + 折叠箭头 + 更多菜单）+ 展开时组内卡片、折叠时只显示头。
+ * 隐身模式下不显示分组（入参 groups 应为空，且底部栏「标签组」按钮隐藏）。
+ * 第一版不做拖拽排序，卡片长按菜单移入 / 移出分组代替。
  */
 @Composable
 fun TabOverview(
@@ -73,10 +90,26 @@ fun TabOverview(
     /** 有壁纸时画壁纸（16），否则纯底色（15）。 */
     onWallpaper: Boolean = false,
     wallpaper: (@Composable () -> Unit)? = null,
+    // —— 0.3.23 标签组 ——
+    groups: List<TabGroup> = emptyList(),
+    onToggleGroupCollapsed: (TabGroup) -> Unit = {},
+    onNewTabInGroup: (TabGroup) -> Unit = {},
+    onRenameGroup: (TabGroup, String) -> Unit = { _, _ -> },
+    onRecolorGroup: (TabGroup, Int) -> Unit = { _, _ -> },
+    onDissolveGroup: (TabGroup) -> Unit = {},
+    onCloseGroup: (TabGroup) -> Unit = {},
+    onMoveTabToGroup: (BrowserTab, String?) -> Unit = { _, _ -> },
 ) {
     BackHandler(onBack = onDone)
     val palette = LocalLyPalette.current
     val bg = if (isIncognito) palette.incognitoBackground else palette.background
+    // 隐身标签永不进组：即使误传了 groups 也按无分组渲染。
+    val effectiveGroups = if (isIncognito) emptyList() else groups
+    val sections = TabGroups.groupedView(tabs, effectiveGroups)
+    val tabCounts: Map<String, Int> = tabs.filter { it.groupId != null }.groupingBy { it.groupId!! }.eachCount()
+    var cardMenuTab by remember { mutableStateOf<BrowserTab?>(null) }
+    var headerMenuGroup by remember { mutableStateOf<TabGroup?>(null) }
+    var editingGroup by remember { mutableStateOf<TabGroup?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize().background(bg).pointerInput(Unit) {}) {
         if (onWallpaper && wallpaper != null) wallpaper()
         val top = topBarInset()
@@ -104,25 +137,128 @@ fun TabOverview(
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
-            items(tabs, key = { it.id }) { tab ->
-                TabCard(tab, tab.id == activeId, cardH, onSelect = { onSelect(tab) }, onClose = { onClose(tab) })
+            sections.forEach { section ->
+                when (section) {
+                    is TabGroupSection.Ungrouped -> {
+                        items(section.tabs, key = { it.id }) { tab ->
+                            TabCard(tab, tab.id == activeId, cardH,
+                                onSelect = { onSelect(tab) }, onClose = { onClose(tab) },
+                                onLongPress = { cardMenuTab = tab })
+                        }
+                    }
+                    is TabGroupSection.Grouped -> {
+                        val group = section.group
+                        item(span = { GridItemSpan(2) }, key = "group-${group.id}") {
+                            GroupHeader(
+                                group = group,
+                                tabCount = section.tabs.size,
+                                onToggleCollapsed = { onToggleGroupCollapsed(group) },
+                                onMore = { headerMenuGroup = group },
+                                onNewTab = { onNewTabInGroup(group) },
+                            )
+                        }
+                        if (!group.collapsed) {
+                            items(section.tabs, key = { it.id }) { tab ->
+                                TabCard(tab, tab.id == activeId, cardH,
+                                    onSelect = { onSelect(tab) }, onClose = { onClose(tab) },
+                                    onLongPress = { cardMenuTab = tab })
+                            }
+                        }
+                    }
+                }
             }
         }
         OverviewBar(
             isIncognito = isIncognito, onNewTab = onNewTab, onDone = onDone,
             onSwitchMode = onSwitchMode, onTabGroups = onTabGroups,
+            showTabGroups = !isIncognito,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomGap),
         )
+        cardMenuTab?.let { tab ->
+            TabCardGroupMenu(
+                tab = tab, groups = effectiveGroups, tabCounts = tabCounts,
+                onMoveIn = { g -> onMoveTabToGroup(tab, g.id) },
+                onMoveOut = { onMoveTabToGroup(tab, null) },
+                onDismiss = { cardMenuTab = null },
+            )
+        }
+        headerMenuGroup?.let { group ->
+            TabGroupMenuDialog(
+                group = group, tabCount = tabCounts[group.id] ?: 0,
+                onNewTab = { onNewTabInGroup(group) },
+                onRename = { editingGroup = group },
+                onRecolor = { editingGroup = group },
+                onDissolve = { onDissolveGroup(group) },
+                onCloseGroup = { onCloseGroup(group) },
+                onDismiss = { headerMenuGroup = null },
+            )
+        }
+        editingGroup?.let { group ->
+            TabGroupEditorDialog(
+                initialName = group.name, initialColorArgb = group.colorArgb, isCreate = false,
+                onDismiss = { editingGroup = null },
+                onSave = { name, color ->
+                    if (name != group.name) onRenameGroup(group, name)
+                    if (color != group.colorArgb) onRecolorGroup(group, color)
+                    editingGroup = null
+                },
+            )
+        }
+    }
+}
+
+/** 0.3.23：分组头——颜色点 + 名称 + 数量 + 折叠箭头；点按折叠/展开，长按或「⋯」打开分组操作菜单。 */
+@Composable
+private fun GroupHeader(
+    group: TabGroup,
+    tabCount: Int,
+    onToggleCollapsed: () -> Unit,
+    onMore: () -> Unit,
+    onNewTab: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val glass = LocalGlass.current.enabled
+    GlassSurface(Modifier.fillMaxWidth().height(48.dp), shape, if (glass) GlassStyle.Sheet else GlassStyle.Card) {
+        Row(
+            Modifier.fillMaxSize()
+                .combinedClickable(onClick = onToggleCollapsed, onLongClick = onMore)
+                .padding(start = 12.dp, end = 4.dp)
+                .testTag("tab-group-header-${group.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(12.dp).background(group.color, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text(group.name, color = LyText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(8.dp))
+            Text(groupCountText(tabCount), color = LyTextSecondary, fontSize = 11.sp)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onNewTab)
+                    .testTag("tab-group-new-tab-${group.id}"),
+                contentAlignment = Alignment.Center,
+            ) { LyIcon(LyIcons.Add, "在组内新建标签", LyTextSecondary, size = 18.dp) }
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onMore)
+                    .testTag("tab-group-more-${group.id}"),
+                contentAlignment = Alignment.Center,
+            ) { LyIcon(LyIcons.More, "分组操作", LyTextSecondary, size = 20.dp) }
+            LyIcon(
+                if (group.collapsed) LyIcons.Chevron else LyIcons.Down,
+                if (group.collapsed) "展开分组" else "折叠分组",
+                LyTextSecondary, size = 20.dp,
+            )
+        }
     }
 }
 
 @Composable
-private fun TabCard(tab: BrowserTab, active: Boolean, height: Dp, onSelect: () -> Unit, onClose: () -> Unit) {
+private fun TabCard(tab: BrowserTab, active: Boolean, height: Dp, onSelect: () -> Unit, onClose: () -> Unit, onLongPress: () -> Unit = {}) {
     val shape = RoundedCornerShape(14.dp)
     val glass = LocalGlass.current.enabled
     Box(Modifier.fillMaxWidth().height(height)) {
         GlassSurface(Modifier.fillMaxSize(), shape, if (glass) GlassStyle.Sheet else GlassStyle.Card) {
-            Column(Modifier.fillMaxSize().clickable(onClick = onSelect)) {
+            Column(Modifier.fillMaxSize().combinedClickable(onClick = onSelect, onLongClick = onLongPress)) {
                 Row(Modifier.fillMaxWidth().height(32.dp).padding(start = 5.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     SiteBadge(tab)
                     Column(Modifier.weight(1f).padding(start = 6.dp)) {
@@ -209,6 +345,8 @@ private fun OverviewBar(
     onSwitchMode: (Boolean) -> Unit,
     onTabGroups: () -> Unit,
     modifier: Modifier,
+    /** 0.3.23：隐身模式下隐藏「标签组」按钮（隐身标签不进分组）。 */
+    showTabGroups: Boolean = true,
 ) {
     val glass = LocalGlass.current.enabled
     GlassSurface(modifier.fillMaxWidth().padding(horizontal = 12.dp).height(65.dp), RoundedCornerShape(18.dp),
@@ -229,7 +367,7 @@ private fun OverviewBar(
                 Spacer(Modifier.weight(1f))
             }
             Row(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
-                BarItem(LyIcons.TabGroup, "标签组", selected = false, onClick = onTabGroups)
+                if (showTabGroups) BarItem(LyIcons.TabGroup, "标签组", selected = false, onClick = onTabGroups)
                 BarItem(LyIcons.Incognito, "隐身", selected = isIncognito) { onSwitchMode(!isIncognito) }
             }
         }

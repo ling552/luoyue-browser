@@ -20,6 +20,14 @@ package com.seleneling.browser.tab
  * 自动重载由「只一次」放宽到每个导航最多两次，且自动重载重新盖板、重新武装兜底，
  * 否则重载的那一次撞上同样的空白竞态就再无补救。
  *
+ * 0.3.23：0.3.22 的放宽是全局退化点——慢页面首帧多是骨架屏，揭开后 1.2 秒的空白复查
+ * 就判空白→整页重载→重载又从零拉数据→再误判→再重载，一次导航最多变 3 次加载，重载
+ * 还会 abort 在途请求、越重载越慢。改回单线兜底：只有完成 + 进度 ≥ 0.99 后 2.5 秒
+ * （[VISUAL_MISS_MS]）仍无 visual-ready 这一条线；进度 ≥ 0.99 单独计时的第二条线
+ * （progressDoneAt / NO_FINISH_MS）删掉；兜底触发后才允许探一次空白，且必须
+ * finished==true、距完成 ≥ 4 秒；自动重载预算改回每个导航链最多 1 次，重载走
+ * RELOAD 意图、不再重新盖板、不再重新武装兜底；20 秒超时只揭开、不重载、不探空白。
+ *
  * 0.3.19：0.3.17 的「进度 100% 直接揭开」把「加载完成」当成「内容可见」——慢网页
  * 资源跑完（进度 100%）但首帧还没提交（onPageCommitVisible 未到），盖板揭早了，
  * 露出白底 WebView，非得再刷新才显示。因此再加一个 committed（首帧已提交）：
@@ -41,6 +49,8 @@ package com.seleneling.browser.tab
  * 缓存命中除外——那页早已画好）。进度 100% 与完成事件同样只记数，不揭开。
  * 兜底：onPageFinished + 进度 100% 后 2.5 秒仍无 visual-ready，视为漏信号，揭开盖板
  * 并让界面强制重绘 / 确认空白后重载一次（只一次，避免循环）。
+ * 0.3.23：确认空白只在兜底触发后探一次，且必须 finished==true、距完成 ≥ 4 秒；
+ * 自动重载预算改回 1 次，重载不再重新盖板、不再重新武装兜底；20 秒超时只揭开。
  */
 data class NavCover(
     val covering: Boolean = false,
@@ -71,22 +81,16 @@ data class NavCover(
     val finished: Boolean = false,
     /** 0.3.21：完成事件与进度 100% 都满足的时间（uptime ms）；0 = 未满足。
      * visual-ready 漏信号兜底的计时起点。
-     * 0.3.22：进度 ≥ 0.99 即满足，不再要求恰好 1.0f（进度常卡在 0.99）。 */
+     * 0.3.22：进度 ≥ 0.99 即满足，不再要求恰好 1.0f（进度常卡在 0.99）。
+     * 0.3.23：兜底触发后保留它（不再清零），供界面算「距完成 ≥ 4 秒」才探空白。 */
     val finishedAt: Long = 0L,
-    /** 0.3.22：进度首次到 0.99 的时间（uptime ms）；0 = 未到。onPageFinished 迟迟不来时，
-     * 兜底改以它计时（见 [NO_FINISH_MS]），而不是永远等不到完成事件。 */
-    val progressDoneAt: Long = 0L,
     /** 0.3.21：visual-ready 漏信号兜底已揭开盖板，界面应强制重绘并确认空白后重载一次。 */
     val visualMissed: Boolean = false,
     /** 0.3.22：本次导航链已触发的自动重载次数（上限 [MAX_AUTO_RELOADS]）。手动刷新
-     * （[resetAutoReloads]）与新导航（[beginLoad]）会清零。 */
+     * （[resetAutoReloads]）与新导航（[beginLoad]）会清零。
+     * 0.3.23：上限改回 1；自动重载走 RELOAD 意图、不再重新盖板，计数在重载的
+     * onPageStarted（RELOAD 分支）里保留，不再需要单独的武装标记。 */
     val reloadCount: Int = 0,
-    /** 0.3.22：一次自动重载已发起、等 onPageStarted 到达。onPageStarted 的通用分支
-     * 见到它时保留 reloadCount（否则新导航分支会把计数清零，兜底无限重载）；其余
-     * 导航（手动刷新、前进 / 后退、页面内跳转）不走这条路。 */
-    val autoReloadArmed: Boolean = false,
-    /** 0.3.22：20 秒超时已揭开盖板，界面应做一次空白复查（超时揭开后此前没有任何后续动作）。 */
-    val timeoutUncovered: Boolean = false,
 ) {
     /** 0.3.21：visual-ready 兜底已触发过自动重载（至少一次）。 */
     val reloadAttempted: Boolean get() = reloadCount > 0
@@ -99,8 +103,8 @@ data class NavCover(
         covering = true, awaitingStart = true, since = now,
         pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
         fromUrl = fromUrl, targetUrl = targetUrl, progressDone = false, committed = false,
-        visualReady = false, finished = false, finishedAt = 0L, progressDoneAt = 0L,
-        visualMissed = false, reloadCount = 0, autoReloadArmed = false, timeoutUncovered = false,
+        visualReady = false, finished = false, finishedAt = 0L,
+        visualMissed = false, reloadCount = 0,
     )
 
     /** 前进 / 后退 / 刷新之前调用。 */
@@ -112,43 +116,31 @@ data class NavCover(
             intent == NavIntent.HISTORY && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
                 waitingHistoryCommit = true, historyStartedAt = now, progressDone = false, committed = false,
-                visualReady = false, finished = false, finishedAt = 0L, progressDoneAt = 0L,
-                visualMissed = false, reloadCount = 0, autoReloadArmed = false, timeoutUncovered = false,
+                visualReady = false, finished = false, finishedAt = 0L,
+                visualMissed = false, reloadCount = 0,
             )
             intent == NavIntent.RELOAD && !awaitingStart -> copy(
                 covering = false, awaitingStart = false, pendingIntent = NavIntent.NONE,
                 waitingHistoryCommit = false, progressDone = false, committed = false,
-                visualReady = false, finished = false, finishedAt = 0L, progressDoneAt = 0L,
-                visualMissed = false, timeoutUncovered = false,
+                visualReady = false, finished = false, finishedAt = 0L,
+                visualMissed = false,
             )
-            // 0.3.22：自动重载（onAutoReload 发起）走通用分支：保留 reloadCount，
-            // 只清掉武装标记；其余新导航是新的一轮，清零计数。
+            // 0.3.23：自动重载走 RELOAD 意图（见 BrowserScreen.reloadAfterBlank），
+            // 不再重新盖板、不再重新武装兜底；新导航是新的一轮，清零计数。
             else -> copy(
                 covering = true, awaitingStart = false,
                 since = if (covering) since else now,
                 pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false, committed = false,
-                visualReady = false, finished = false, finishedAt = 0L, progressDoneAt = 0L,
-                visualMissed = false, timeoutUncovered = false,
-                reloadCount = if (autoReloadArmed) reloadCount else 0, autoReloadArmed = false,
+                visualReady = false, finished = false, finishedAt = 0L,
+                visualMissed = false,
+                reloadCount = 0,
             )
         }
     }
 
-    /**
-     * 0.3.22：空白探针确认后的自动重载——重新盖板、重新武装兜底（RELOAD 意图本身从不盖板，
-     * 自动重载若沿用它，重载的那一次再空白就没有任何兜底）。调用方随后直接调 WebView.reload()
-     * （不走 expectNav(RELOAD)），onPageStarted 的通用分支凭 [autoReloadArmed] 保留计数。
-     * 计数保留在 [reloadCount] 里，达到 [MAX_AUTO_RELOADS] 后不再自动重载。
-     */
-    fun onAutoReload(now: Long): NavCover = copy(
-        covering = true, awaitingStart = true, since = now,
-        pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
-        progressDone = false, committed = false,
-        visualReady = false, finished = false, finishedAt = 0L, progressDoneAt = 0L,
-        visualMissed = false, autoReloadArmed = true, timeoutUncovered = false,
-    )
-
-    /** 0.3.22：用户手动刷新是新的一轮——自动重载预算清零（与自动重载分开记）。 */
+    /** 0.3.22：用户手动刷新是新的一轮——自动重载预算清零（与自动重载分开记）。
+     * 0.3.23：自动重载本身不再重新盖板 / 重新武装（onAutoReload 已删），改走
+     * RELOAD 意图（见 BrowserScreen.reloadAfterBlank）。 */
     fun resetAutoReloads(): NavCover = copy(reloadCount = 0)
 
     /**
@@ -231,14 +223,13 @@ data class NavCover(
      * 0.3.21：[0.99, 1.0) 的分支也不再揭开——那是 0.3.13 的残留，与「内容可见才揭开」
      * 自相矛盾（进度经常在 99% 停一会儿，盖板会在首帧未提交时消失、露出白底）。
      * 进度只记数：到 0.99 且已完成时记下 finishedAt，供 [tick] 的漏信号兜底计时；
-     * 0.3.22：首次到 0.99 时记下 progressDoneAt——onPageFinished 迟迟不来时兜底
-     * 改以它计时（见 [NO_FINISH_MS]），而不是永远等不到完成事件。记时 ≠ 揭开，
-     * 0.99 本身仍不揭开盖板。
+     * 记时 ≠ 揭开，0.99 本身仍不揭开盖板。
+     * 0.3.23：完成事件迟迟不来时不再另起第二条计时线——进度到 0.99 只记 progressDone，
+     * 兜底只走 finished + 进度 ≥ 0.99 后 2.5 秒这一条线（见 [visualMissDeadline]）。
      */
     fun onProgress(progress: Float, currentUrl: String? = null, now: Long = 0L): NavCover {
         if (!covering || progress < 0.99f) return this
-        val doneAt = if (progressDoneAt == 0L && now > 0L) now else progressDoneAt
-        val done = copy(progressDone = true, progressDoneAt = doneAt)
+        val done = copy(progressDone = true)
         if (progress >= 0.99f && finished && finishedAt == 0L && now > 0L) return done.copy(finishedAt = now)
         return done
     }
@@ -273,18 +264,15 @@ data class NavCover(
     fun abort(): NavCover = copy(
         covering = false, awaitingStart = false,
         pendingIntent = NavIntent.NONE, waitingHistoryCommit = false, progressDone = false,
-        finished = false, finishedAt = 0L, progressDoneAt = 0L, visualMissed = false,
-        autoReloadArmed = false, timeoutUncovered = false,
+        finished = false, finishedAt = 0L, visualMissed = false,
     )
 
     /** 0.3.21：visual-ready 兜底已确认（内容已画好或已重载一次），清掉漏信号标记。 */
     fun clearVisualMissed(): NavCover = copy(visualMissed = false)
 
-    /** 0.3.22：20 秒超时揭开后的空白复查已处理（或已认领），清掉超时标记。 */
-    fun clearTimeoutUncovered(): NavCover = copy(timeoutUncovered = false)
-
     /** 0.3.21：visual-ready 兜底已触发自动重载，清掉标记并记下已重载过一次。
-     * 0.3.22：计数制——每次调用 reloadCount + 1，上限见 [MAX_AUTO_RELOADS]。 */
+     * 0.3.22：计数制——每次调用 reloadCount + 1，上限见 [MAX_AUTO_RELOADS]。
+     * 0.3.23：上限改回 1。 */
     fun markReloadAttempted(): NavCover = copy(visualMissed = false, reloadCount = reloadCount + 1)
 
     /**
@@ -307,13 +295,13 @@ data class NavCover(
     }
 
     /**
-     * 0.3.22：visual-ready 漏信号兜底的触发时刻（uptime ms）；0 = 未武装。
-     * 两条计时线，取先到的那条：完成 + 进度 ≥ 0.99 后 [VISUAL_MISS_MS]；
-     * 只有进度 ≥ 0.99、完成事件迟迟不来时，进度到 0.99 后 [NO_FINISH_MS]。
+     * 0.3.23：visual-ready 漏信号兜底的触发时刻（uptime ms）；0 = 未武装。
+     * 只剩一条计时线：完成 + 进度 ≥ 0.99 后 [VISUAL_MISS_MS]。完成事件迟迟不来时
+     * 不再另起计时——流式响应 / 长连接的页面进度到 0.99 后完成事件还没来，不应
+     * 被当成漏信号揭开重载（0.3.22 的第二条线 NO_FINISH_MS 已删）。
      */
     fun visualMissDeadline(): Long = when {
         finished && progressDone && finishedAt > 0L -> finishedAt + VISUAL_MISS_MS
-        progressDone && !finished && progressDoneAt > 0L -> progressDoneAt + NO_FINISH_MS
         else -> 0L
     }
 
@@ -323,17 +311,18 @@ data class NavCover(
         // 0.3.21：visual-ready 漏信号兜底——完成 + 进度 100% 后 2.5 秒仍无 visual-ready，
         // 视为 commit/visual-ready 双双漏掉的 Chromium bug：揭开盖板并置 visualMissed，
         // 界面强制重绘、确认空白后重载一次（只一次）。只在本次导航没重载过时触发。
-        // 0.3.22：进度 ≥ 0.99 即武装（不再要求恰好 1.0f）；完成事件迟迟不来时以
-        // progressDoneAt 计时；每个导航链最多重载 [MAX_AUTO_RELOADS] 次，自动重载
-        // 后重新盖板（见 [onAutoReload]），兜底随之重新武装。
+        // 0.3.22：进度 ≥ 0.99 即武装（不再要求恰好 1.0f）。
+        // 0.3.23：单线兜底——只走 finished + 进度 ≥ 0.99 后 2.5 秒；预算改回 1 次；
+        // 触发后保留 finishedAt，供界面算「距完成 ≥ 4 秒」才探空白；自动重载不再
+        // 重新盖板、不再重新武装兜底（走 RELOAD 意图）；20 秒超时只揭开、不重载。
         covering && !visualReady && reloadCount < MAX_AUTO_RELOADS &&
             visualMissDeadline() > 0L && now >= visualMissDeadline() ->
             copy(
                 covering = false, awaitingStart = false, waitingHistoryCommit = false,
-                pendingIntent = NavIntent.NONE, progressDone = false, finishedAt = 0L,
-                progressDoneAt = 0L, visualMissed = true,
+                pendingIntent = NavIntent.NONE, progressDone = false,
+                visualMissed = true,
             )
-        covering && now - since > TIMEOUT_MS -> abort().copy(timeoutUncovered = true)
+        covering && now - since > TIMEOUT_MS -> abort()
         else -> this
     }
 
@@ -348,11 +337,13 @@ data class NavCover(
         const val TIMEOUT_MS = 20_000L
         /** 0.3.21：完成 + 进度 100% 后等 visual-ready 的宽限（Chromium 漏信号 workaround 的 2.5 秒判定）。 */
         const val VISUAL_MISS_MS = 2_500L
-        /** 0.3.22：只有进度 ≥ 0.99、onPageFinished 迟迟不来时的兜底宽限。比完成线长：
-         * 流式响应 / 长连接的页面进度到 0.99 后完成事件可能还要等一阵，5 秒内不来才视为漏信号。 */
-        const val NO_FINISH_MS = 5_000L
-        /** 0.3.22：每个导航链最多自动重载两次（0.3.21 只一次：重载的那一次再空白就再无补救）。 */
-        const val MAX_AUTO_RELOADS = 2
+        /** 0.3.23：兜底触发后探空白前，距 onPageFinished 至少要满的时长（uptime ms）。
+         * 兜底在完成 + 2.5 秒触发，界面再等约 1.5 秒、满 4 秒才探——慢页面首帧多是
+         * 骨架屏，内容还没到就探空白会误判重载。 */
+        const val BLANK_PROBE_MIN_FINISH_AGE_MS = 4_000L
+        /** 0.3.23：每个导航链最多自动重载一次（0.3.22 放宽到两次是退化点：重载 abort
+         * 在途请求、越重载越慢，一次导航最多变 3 次加载）。 */
+        const val MAX_AUTO_RELOADS = 1
         /** 拿不到新页背景色时的盖板颜色（与条带兜底一致）。 */
         const val FALLBACK_LIGHT = 0xFFFFFFFF
         const val FALLBACK_DARK = 0xFF16181E

@@ -21,6 +21,7 @@ class BrowserTab(
     title: String = "",
     val isIncognito: Boolean,
     openerId: String = "",
+    groupId: String? = null,
 ) {
     var url by mutableStateOf(url)
     var title by mutableStateOf(title)
@@ -33,6 +34,8 @@ class BrowserTab(
     var blockedHosts by mutableStateOf<List<String>>(emptyList())
     var adblockBlockedCount by mutableStateOf(0)
     var desktopMode by mutableStateOf(false)
+    /** 0.3.23：所属标签组 id；null = 未分组。隐身标签永不进组。分组只是视图层，tabs 保持扁平。 */
+    var groupId by mutableStateOf(groupId)
     var thumbnail by mutableStateOf<ImageBitmap?>(null)
     var webView: WebView? by mutableStateOf(null)
     var scripts: ScriptRuntime? = null
@@ -46,8 +49,19 @@ class BrowserTab(
     /** 该标签因渲染进程退出进入可恢复状态（「页面已崩溃」）。按标签独立，后台结果不得覆盖前台。 */
     var renderCrashed by mutableStateOf(false)
     var renderCrashUrl by mutableStateOf("")
-    /** 该标签上一次渲染进程退出的时间，用于避免短时间重载死循环。 */
+    /** 恢复界面是否因「被系统杀掉」而非真崩溃而显示（文案不同，见 RenderProcessRecovery.overlayCopy）。 */
+    var renderKilled by mutableStateOf(false)
+    /** 该标签上一次渲染进程**真崩溃**的时间，用于避免短时间重载死循环。 */
     var lastRenderCrashAt: Long? = null
+    /** 该标签上一次渲染进程被系统因内存不足杀掉的时间。0.3.23：kill 与 crash 分开记，
+     * kill 不计入真崩溃的循环窗口——一次被杀不应剥夺下一次真崩溃的自动重载。 */
+    var lastRenderKillAt: Long? = null
+    /** 0.3.23：同一标签上一次渲染进程死亡时是否已提示过（Toast 节流，30 秒内只提示一次）。 */
+    var lastRenderGoneNotifiedAt: Long? = null
+    /** 0.3.23：[lastCrashPageUrl] 这一页累计的真崩溃次数；换页后从 0 起。第 2 次起不再自动重载。 */
+    var renderCrashCount: Int = 0
+    /** 最近一次真崩溃发生时的页面地址（与 [renderCrashCount] 配对，运行时态，不落盘）。 */
+    var lastCrashPageUrl: String = ""
     /** 0.3.7：新导航盖住旧页残留画面，见 [NavCover]。 */
     var navCover by mutableStateOf(NavCover())
     /** 从哪个标签点链接打开的；来源已关闭则为空。 */
@@ -71,6 +85,7 @@ class BrowserTab(
         showHome = showHome,
         openerId = openerId,
         desktopMode = desktopMode,
+        groupId = groupId.orEmpty(),
     )
 }
 
@@ -80,11 +95,11 @@ class TabsStore(context: Context) {
 
     fun load(): PersistedTabs = PersistedTabsCodec.decode(prefs.getString(KEY, null))
 
-    fun save(tabs: List<BrowserTab>, activeId: String?, now: Long = System.currentTimeMillis()) {
+    fun save(tabs: List<BrowserTab>, activeId: String?, groups: List<TabGroup> = emptyList(), now: Long = System.currentTimeMillis()) {
         val normal = tabs.filter { !it.isIncognito }
         val idx = normal.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
         // 关闭标签后必须立刻落盘（commit），不能等到进后台。apply() 在进程被立刻杀掉时可能还没写完。
-        prefs.edit().putString(KEY, PersistedTabsCodec.encode(PersistedTabs(normal.map { it.toPersisted() }, idx, now))).commit()
+        prefs.edit().putString(KEY, PersistedTabsCodec.encode(PersistedTabs(normal.map { it.toPersisted() }, idx, now, groups))).commit()
     }
 
     fun clear() { prefs.edit().remove(KEY).commit() }

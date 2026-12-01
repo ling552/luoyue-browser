@@ -78,12 +78,16 @@ fun copyCrashLog(context: Context, text: String) {
 
 /**
  * 网页渲染进程崩溃后的可恢复整页。不透明，不露出旧网页；胶囊仍由外层工具栏负责。
+ * 0.3.23：[killed] = 渲染进程是被系统为释放内存杀掉的（didCrash=false），
+ * 文案与真崩溃不同；所有标签共用一个渲染进程，一死全死，不再写「其他标签页不受影响」。
  */
 @Composable
 fun RenderCrashOverlay(
     onReload: () -> Unit,
     modifier: Modifier = Modifier,
+    killed: Boolean = false,
 ) {
+    val copy = com.seleneling.browser.crash.RenderProcessRecovery.overlayCopy(didCrash = !killed)
     val bg = if (LocalLyPalette.current.isDark) Color(0xFF111318) else Color(0xFFF5F7FB)
     Box(
         modifier
@@ -94,9 +98,9 @@ fun RenderCrashOverlay(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("页面已崩溃", color = LyText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(copy.title, color = LyText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "网页的渲染进程意外退出，其他标签页不受影响。",
+                copy.subtitle,
                 color = LyTextSecondary, fontSize = 14.sp, lineHeight = 20.sp,
             )
             Spacer(Modifier.height(8.dp))

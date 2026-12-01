@@ -71,6 +71,9 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Canvas as GCanvas
+import androidx.compose.ui.graphics.toArgb
+import com.seleneling.browser.tab.TabGroup
+import com.seleneling.browser.tab.TabGroupPalette
 import com.seleneling.browser.ui.home.FavoritesHome
 import com.seleneling.browser.ui.hub.QuickHubScreen
 import com.seleneling.browser.ui.menu.MainMenuActions
@@ -543,6 +546,38 @@ class DesignScreenshotTest {
     @Test fun s29_topSuggest() = shot("29-top-toolbar-suggestions") { Frame(false, page = true, pageTop = 150.dp) { Editing(atTop = true) } }
     @Test fun s30_darkTabs() = shot("30-dark-tab-overview", dark = true) {
         Frame(false) { TabOverview(demoTabs(), "t1", false, {}, {}, {}, {}, {}) }
+    }
+
+    // —— 0.3.23 标签组（80–82） ——
+    private fun groupDemoTabs(): List<BrowserTab> = listOf(
+        BrowserTab("t1", "https://example.com/", "页面标题示例", false).apply { showHome = false; thumbnail = thumb(0); groupId = "g1" },
+        BrowserTab("t2", "https://www.zhihu.com/", "知乎", false).apply { showHome = false; thumbnail = thumb(1); groupId = "g1" },
+        BrowserTab("t3", "https://github.com/luoyue/browser", "GitHub", false).apply { showHome = false; thumbnail = thumb(2) },
+        BrowserTab("t4", "", "", false),
+    )
+
+    private fun groupDemoGroups(collapsed: Boolean = false, empty: Boolean = false): List<TabGroup> = listOf(
+        TabGroup(id = "g1", name = "工作", colorArgb = TabGroupPalette[0].toArgb(), collapsed = collapsed),
+        TabGroup(id = "g2", name = "稍后读", colorArgb = TabGroupPalette[2].toArgb(), collapsed = true),
+    ).let { if (empty) it.filter { g -> g.id == "g2" } else it }
+
+    @Test fun s80_tabGroups() = shot("80-tab-groups") {
+        Frame(false) {
+            TabOverview(groupDemoTabs(), "t1", false, {}, {}, {}, {}, {},
+                groups = groupDemoGroups())
+        }
+    }
+    @Test fun s81_tabGroupsCollapsed() = shot("81-tab-groups-collapsed") {
+        Frame(false) {
+            TabOverview(groupDemoTabs(), "t1", false, {}, {}, {}, {}, {},
+                groups = groupDemoGroups(collapsed = true))
+        }
+    }
+    @Test fun s82_tabGroupsEmpty() = shot("82-tab-groups-empty") {
+        Frame(false) {
+            TabOverview(groupDemoTabs(), "t1", false, {}, {}, {}, {}, {},
+                groups = groupDemoGroups(empty = true))
+        }
     }
 
     @Composable

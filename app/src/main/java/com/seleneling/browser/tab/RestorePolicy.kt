@@ -41,10 +41,11 @@ object RestoreLogic {
 
     fun meaningful(state: PersistedTabs): PersistedTabs {
         val tabs = state.tabs.filter { it.url.isNotBlank() }
-        if (tabs.isEmpty()) return PersistedTabs(emptyList(), 0, state.savedAt)
+        // 0.3.23：分组随状态一起保留（含空组）；groupId 指向不存在的组在恢复时清洗。
+        if (tabs.isEmpty()) return PersistedTabs(emptyList(), 0, state.savedAt, state.groups)
         val idx = state.tabs.getOrNull(state.activeIndex)?.let { t -> tabs.indexOfFirst { it.id == t.id } }?.takeIf { it >= 0 }
             ?: state.activeIndex.coerceIn(0, tabs.lastIndex)
-        return PersistedTabs(tabs, idx, state.savedAt)
+        return PersistedTabs(tabs, idx, state.savedAt, state.groups)
     }
 
     fun plan(policy: RestorePolicy, saved: PersistedTabs, incognito: Boolean): StartPlan {

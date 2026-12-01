@@ -36,6 +36,50 @@ class CrashLogStore(private val dir: File) {
 
     fun latestText(): String? = latest()?.let { runCatching { it.readText() }.getOrNull() }
 
+    /**
+     * 0.3.23：渲染进程死亡事件诊断记录。每次渲染进程消失记一行文件，
+     * 含时间、真崩溃还是被系统杀掉、页面主机名（只记域名）、当时标签数、
+     * 是否自动重载。隐身标签不记主机名。调用方应对一次死亡风暴去重
+     * （共享渲染进程下一死全死，各标签回调几乎同时到达）。
+     */
+    fun recordRenderGone(
+        now: Long = System.currentTimeMillis(),
+        didCrash: Boolean,
+        host: String?,
+        tabCount: Int,
+        autoReload: Boolean,
+        incognito: Boolean = false,
+    ): File {
+        dir.mkdirs()
+        val name = "render-gone-$now.txt"
+        val file = File(dir, name)
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(now))
+        file.writeText(buildString {
+            appendLine("时间：$time")
+            appendLine("类型：${if (didCrash) "渲染进程崩溃" else "被系统杀掉（释放内存）"}")
+            if (!incognito) host?.takeIf { it.isNotBlank() }?.let { appendLine("页面主机：$it") }
+            appendLine("标签数：$tabCount")
+            appendLine("自动重载：${if (autoReload) "是" else "否"}")
+        })
+        file.setLastModified(now)
+        pruneRenderGone()
+        return file
+    }
+
+    fun latestRenderGoneText(): String? =
+        renderGoneFiles().maxByOrNull { it.lastModified() }?.let { runCatching { it.readText() }.getOrNull() }
+
+    fun listRenderGone(): List<File> = renderGoneFiles().sortedByDescending { it.lastModified() }
+
+    private fun renderGoneFiles(): List<File> =
+        dir.listFiles { f -> f.isFile && f.name.startsWith("render-gone-") && f.name.endsWith(".txt") }
+            ?.toList().orEmpty()
+
+    private fun pruneRenderGone() {
+        val keep = renderGoneFiles().sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+        keep.drop(RENDER_GONE_KEEP).forEach { it.delete() }
+    }
+
     fun list(): List<File> = files().sortedByDescending { it.lastModified() }
 
     fun format(
@@ -71,6 +115,8 @@ class CrashLogStore(private val dir: File) {
 
     companion object {
         const val KEEP = 5
+        /** 渲染进程死亡事件保留份数（一次死亡风暴会产生多条，20 份约够记几次风暴）。 */
+        const val RENDER_GONE_KEEP = 20
         const val SETTING_LABEL = "崩溃日志"
 
         @Volatile
