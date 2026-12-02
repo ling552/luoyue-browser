@@ -1,0 +1,55 @@
+name: Android CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+
+      - name: Install Android SDK packages
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Provide Android 37 compile platform
+        run: |
+          set -e
+          P36="$ANDROID_HOME/platforms/android-36"
+          P37="$ANDROID_HOME/platforms/android-37"
+          cp -r "$P36" "$P37"
+          sed -i 's/^Pkg\.Desc=.*$/Pkg.Desc=Android SDK Platform 17/' "$P37/source.properties"
+          sed -i 's/^Platform\.Version=.*$/Platform.Version=17/' "$P37/source.properties"
+          sed -i 's/^AndroidVersion.ApiLevel=.*$/AndroidVersion.ApiLevel=37/' "$P37/source.properties"
+          sed -i 's/^ro\.build\.version\.sdk=.*$/ro.build.version.sdk=37/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.sdk_full=.*$/ro.build.version.sdk_full=37.0/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.release=.*$/ro.build.version.release=17/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.release_or_codename=.*$/ro.build.version.release_or_codename=17/' "$P37/build.prop"
+          sed -i 's/^ro\.build\.version\.release_or_preview_display=.*$/ro.build.version.release_or_preview_display=17/' "$P37/build.prop"
+          sed -i 's|platforms;android-36|platforms;android-37|g' "$P37/package.xml"
+          sed -i 's|<api-level>36</api-level>|<api-level>37</api-level>|' "$P37/package.xml"
+          sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
+          grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
+
+      - name: Run unit tests and assemble release APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
