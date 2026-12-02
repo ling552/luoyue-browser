@@ -2604,42 +2604,61 @@ fun BrowserScreen(
                                     view.visibility = View.GONE
                                 }
                             } else {
-                                val newlyAttached = frame.childCount != 1 || frame.getChildAt(0) !== view
+                                // A reveal veil is a native sibling of the WebView in this frame.
+                                // Do not use childCount here: the veil is an intentional second child.
+                                val newlyAttached = frame.indexOfChild(view) < 0
                                 if (newlyAttached) {
                                     frame.removeAllViews()
                                     (view.parent as? ViewGroup)?.removeView(view)
                                     frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                                     finder.attach()
                                 }
+                                val revealTag = "luoyue-page-reveal-cover"
+                                val existingVeil = frame.findViewWithTag(revealTag)
                                 val wasVisible = view.visibility == View.VISIBLE
                                 if (!webVisible) {
+                                    existingVeil?.let { frame.removeView(it) }
                                     view.visibility = View.INVISIBLE
                                 } else if ((newlyAttached || !wasVisible) && tab.hasPage && !tab.navCover.covering) {
-                                    // Arm the opaque Compose cover before exposing a retained/stale WebView frame.
+                                    // Cover the retained document with a native opaque sibling before revealing it.
                                     tab.navCover = tab.navCover.onRevealStart(android.os.SystemClock.uptimeMillis())
-                                    view.visibility = View.INVISIBLE
-                                } else {
-                                    view.visibility = if (webVisible) View.VISIBLE else View.INVISIBLE
-                                }
-                                // 0.3.21：INVISIBLE→VISIBLE 翻转时即使已附着也要重绘——
-                                // 从主页 / 概览 / 路由返回时 WebView 早已附着，旧代码只在 newlyAttached
-                                // 时发 invalidate；缓存页的 commit 可能在重组前就到达，发在不可见
-                                // view 上的 invalidate 等于白发，翻转为可见后又没人再发一次，页面就一直空白。
-                                if (webVisible && view.visibility == View.VISIBLE && (newlyAttached || !wasVisible)) {
+                                    existingVeil?.let { frame.removeView(it) }
+                                    val veil = View(frame.context).apply {
+                                        tag = revealTag
+                                        setBackgroundColor(com.seleneling.browser.tab.NavCover.coverArgb(themeDark || settings.nightMode).toInt())
+                                        elevation = 1f
+                                    }
+                                    frame.addView(veil, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                                    view.visibility = View.VISIBLE
                                     runCatching { view.onResume() }
                                     view.invalidate()
                                     view.postInvalidateOnAnimation()
-                                    // Use the navigation-scoped request manager so stale callbacks cannot uncover a new page.
                                     (view as? LuoYueWebView)?.let { wv ->
                                         wv.beginVisualStateGeneration()
                                         wv.requestVisualState {
-                                            if (tab.webView === view && view.isShown) {
-                                                tab.navCover = tab.navCover.onVisualStateReady()
+                                            if (tab.webView === view && view.isShown && veil.parent === frame) {
                                                 view.invalidate()
                                                 view.postInvalidateOnAnimation()
+                                                tab.navCover = tab.navCover.onVisualStateReady()
+                                                frame.removeView(veil)
                                             }
                                         }
                                     }
+                                    // If Chromium never reports visual-ready, don't leave the opaque veil forever.
+                                    frame.postDelayed({
+                                        if (veil.parent === frame && tab.webView === view) {
+                                            frame.removeView(veil)
+                                            if (tab.navCover.covering) tab.navCover = tab.navCover.onStop()
+                                        }
+                                    }, com.seleneling.browser.tab.NavCover.TIMEOUT_MS + 500L)
+                                } else {
+                                    view.visibility = if (webVisible) View.VISIBLE else View.INVISIBLE
+                                }
+                                // 0.3.21：INVISIBLE→VISIBLE 翻转时即使已附着也要重绘。
+                                if (webVisible && view.visibility == View.VISIBLE && (newlyAttached || !wasVisible) && !tab.navCover.covering) {
+                                    runCatching { view.onResume() }
+                                    view.invalidate()
+                                    view.postInvalidateOnAnimation()
                                 }
                                 // 0.3.13：新建 WebView 附着窗口后再发起首帧加载，避免 0x0 未附着导致首屏白屏
                                 val deferred = tab.deferredLoadUrl
