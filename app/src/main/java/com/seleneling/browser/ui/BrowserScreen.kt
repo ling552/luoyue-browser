@@ -1232,6 +1232,7 @@ fun BrowserScreen(
                     if (t.id == activeId) fillOffer = null
                     if (t.id == activeId) {
                         collapser.reset()
+                        pageScrollYRef[0] = 0
                         if (showFind) closeFind()
                         pageCssBg = null
                     }
@@ -1268,7 +1269,10 @@ fun BrowserScreen(
                     }
                     if (t.pendingScrollY > 0) {
                         val y = t.pendingScrollY; t.pendingScrollY = 0
-                        v.post { v.scrollTo(0, y) }
+                        v.post {
+                            v.scrollTo(0, y)
+                            if (t.id == activeId) pageScrollYRef[0] = v.scrollY
+                        }
                     }
                     if (t.id == activeId) v.postDelayed({
                         refreshIslandRange(v)
@@ -2458,7 +2462,7 @@ fun BrowserScreen(
     LaunchedEffect(tab.id) {
         collapser.reset()
         pullRefreshing = false
-        pageScrollYRef[0] = 0
+        pageScrollYRef[0] = activeTab().webView?.scrollY ?: 0
         islandPageSnap.value = com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap()
         islandExpandAnim.snapTo(1f)
         lastPageHeightRef[0] = -1
@@ -2580,6 +2584,7 @@ fun BrowserScreen(
                         lastPageHeightRef[0] = h
                         val view = activeTab().webView
                         val y = (view?.scrollY ?: pageScrollYRef[0]).toFloat()
+                        pageScrollYRef[0] = y.toInt()
                         islandRelayoutGuard[0] = true
                         islandPageSnap.value = islandPageSnap.value.acknowledgeRelayout(y)
                         refreshIslandRange(view)
