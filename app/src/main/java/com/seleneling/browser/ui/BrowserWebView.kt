@@ -59,7 +59,7 @@ internal class WebCallbacks(
     val onVisualStateReady: () -> Unit = {},
     /** 0.3.21：网页请求开新窗口（target=_blank / window.open）。参数为新窗口的 WebView
      * 与 transport 消息；返回 true = 已接管（建新标签页）。 */
-    val onCreateWindow: (WebView, android.os.Message) -> Boolean = { _, _ -> false },
+    val onCreateWindow: (WebView, Boolean, android.os.Message) -> Boolean = { _, _, _ -> false },
     /** 0.3.21：网页调用 window.close() 关掉它开的窗口。 */
     val onCloseWindow: (WebView) -> Unit = {},
     /** 0.3.7：主框架出错（将显示错误页，揭开盖板）。子框架错误不要回调。 */
@@ -310,7 +310,7 @@ internal fun createBrowserWebView(
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
             // 0.3.21：target=_blank / window.open() 开新窗口——交给界面以新标签页打开。
             // 回调负责把新 WebView 交给 transport 并 sendToTarget（见 BrowserScreen）。
-            return cb.onCreateWindow(view, resultMsg)
+            return cb.onCreateWindow(view, isUserGesture, resultMsg)
         }
 
         override fun onCloseWindow(view: WebView) {
