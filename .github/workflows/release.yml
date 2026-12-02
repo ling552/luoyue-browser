@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       release_notes:
-        description: '发布说明（中文，将原样写入 Release 描述）'
+        description: '发布说明（中文，将原样写入 Release 描述）；填 TEST_BUILD_ONLY_ARTIFACT 只生成构建工件，不创建公开预发布'
         required: true
         type: string
 
@@ -133,7 +133,7 @@ jobs:
           ls -la
 
       - name: Create pre-release
-        if: ${{ inputs.publish_prerelease }}
+        if: ${{ inputs.release_notes != 'TEST_BUILD_ONLY_ARTIFACT' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
