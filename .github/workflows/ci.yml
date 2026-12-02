@@ -51,5 +51,41 @@ jobs:
           sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
           grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
 
-      - name: Run unit tests and assemble release APK
+      - name: Decrypt release keystore
+        env:
+          ANDROID_KEYSTORE_PASSPHRASE: ${{ secrets.ANDROID_KEYSTORE_PASSPHRASE }}
+        run: |
+          set -e
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
+            -in ci/release.keystore.enc -out "$GITHUB_WORKSPACE/release.keystore" \
+            -pass pass:"$ANDROID_KEYSTORE_PASSPHRASE"
+          test -s "$GITHUB_WORKSPACE/release.keystore"
+
+      - name: Run unit tests and build signed release APK
+        env:
+          LUOYUE_RELEASE_STORE_FILE: ${{ github.workspace }}/release.keystore
+          LUOYUE_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LUOYUE_RELEASE_KEY_ALIAS: luoyue
+          LUOYUE_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+
+      - name: Verify APK version and signing certificate
+        run: |
+          set -e
+          APK=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -E "package:|targetSdkVersion"
+          grep -q 'versionName = "0.3.24"' app/build.gradle.kts
+          CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep 'Signer #1 certificate SHA-256' | awk '{print $NF}')
+          echo "signing cert SHA-256: $CERT"
+          EXPECTED=f0fad64f20aca29e1f8945bfb84e90aeedf1b37e0f726c97f3abd5fb858af54f
+          test "$CERT" = "$EXPECTED"
+          sha256sum "$APK" | tee SHA256SUMS.txt
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luoyue-browser-v0.3.24-signed-apk
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            SHA256SUMS.txt
+          retention-days: 30
