@@ -24,6 +24,22 @@ import com.seleneling.browser.script.ScriptLinks
 
 /** 暴露受保护的滚动范围，供条带滞回判定「收起后范围是否仍大于 48dp」。 */
 internal class LuoYueWebView(context: android.content.Context) : WebView(context) {
+    private val visualStateRequests = VisualStateRequests()
+    var visualReadySeen: Boolean = false
+        private set
+
+    fun beginVisualStateGeneration() {
+        visualStateRequests.beginNavigation()
+        visualReadySeen = false
+    }
+
+    fun requestVisualState(onReady: () -> Unit) {
+        visualStateRequests.request(this) {
+            visualReadySeen = true
+            onReady()
+        }
+    }
+
     fun verticalScrollRangePx(): Float = com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap.scrollRangePx(
         computeVerticalScrollRange(),
         computeVerticalScrollExtent(),
@@ -156,11 +172,9 @@ internal fun createBrowserWebView(
     // 新 id 会作废 onPageStarted 的申请（VisualStateRequests 只认最新 id），快页 /
     // 缓存页在 onPageFinished 之前就已画好时，补申请再无新的视觉变化可触发回调，
     // visualReady 永远等不到，只能靠 2.5 秒兜底。
-    val visualRequests = VisualStateRequests()
-    var visualReadySeen = false
-    fun requestVisualState(view: WebView) = visualRequests.request(view) {
-        visualReadySeen = true
-        cb.onVisualStateReady()
+    fun requestVisualState(view: WebView) {
+        val webView = view as? LuoYueWebView ?: return
+        webView.requestVisualState { cb.onVisualStateReady() }
     }
     view.setOnScrollChangeListener { v, _, scrollY, _, oldScrollY ->
         cb.onScroll(scrollY - oldScrollY, scrollY <= 0, !v.canScrollVertically(1))
@@ -183,8 +197,7 @@ internal fun createBrowserWebView(
             // 0.3.21：每次导航申请一次视觉状态回调——「内容真正可画」才是揭开盖板的信号。
             // 0.3.22：新导航开始，清掉上一导航未完成的申请（旧 id 的回调晚到直接丢弃），
             // 再申请本次的；同一次导航内的多次申请都有效，任一到达即就绪。
-            visualRequests.beginNavigation()
-            visualReadySeen = false
+            (view as? LuoYueWebView)?.beginVisualStateGeneration()
             lastVisitedUrl = url
             requestVisualState(view)
             cb.onPageStart(url)
@@ -289,7 +302,7 @@ internal fun createBrowserWebView(
             // 补申请的新 id 会作废它（0.3.21 的 VisualStateRequests 只认最新 id）；快页 /
             // 缓存页在 onPageFinished 之前就已画好时，补申请再无新的视觉变化可触发回调，
             // visualReady 永远等不到。已就绪时不再申请。导航内多 id 有效见 VisualStateRequests。
-            if (!visualReadySeen) requestVisualState(view)
+            if ((view as? LuoYueWebView)?.visualReadySeen != true) requestVisualState(view)
             view.evaluateJavascript(
                 """(function(){var m=document.querySelector('meta[name="theme-color"]');return m?m.content:"";})()""",
             ) { raw -> cb.onThemeColor(parseCssColor(raw)) }

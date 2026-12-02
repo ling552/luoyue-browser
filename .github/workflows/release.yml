@@ -78,6 +78,9 @@ jobs:
           sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
           ls "$P37/source.properties" && grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
 
+      - name: Run JVM regression tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
       - name: Decrypt release keystore
         env:
           ANDROID_KEYSTORE_PASSPHRASE: ${{ secrets.ANDROID_KEYSTORE_PASSPHRASE }}
@@ -130,6 +133,7 @@ jobs:
           ls -la
 
       - name: Create pre-release
+        if: ${{ inputs.publish_prerelease }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
@@ -137,7 +141,7 @@ jobs:
           set -e
           printf '%s\n' "$RELEASE_NOTES" > release-notes.md
           gh release create "$TAG" \
-            --target main \
+            --target "$GITHUB_SHA" \
             --title "落月浏览器 $TAG (Pre-release)" \
             --notes-file release-notes.md \
             --prerelease \
