@@ -2614,7 +2614,7 @@ fun BrowserScreen(
                                     finder.attach()
                                 }
                                 val revealTag = "luoyue-page-reveal-cover"
-                                val existingVeil = frame.findViewWithTag(revealTag)
+                                val existingVeil = frame.findViewWithTag<View>(revealTag)
                                 val wasVisible = view.visibility == View.VISIBLE
                                 if (!webVisible) {
                                     existingVeil?.let { frame.removeView(it) }
