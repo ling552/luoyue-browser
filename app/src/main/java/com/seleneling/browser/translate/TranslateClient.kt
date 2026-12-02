@@ -218,7 +218,10 @@ class TranslateClient(
 
     /**
      * 带重试的单次请求：超时 / 429 / 5xx 指数退避重试 2 次（共 3 次尝试），
-     * 400 / 401 / 403 / 404 不重试；429 不重试、直接熔断本引擎（[engineId] 非空时）。
+     * 400 / 401 / 403 / 404 不重试；429 不重试。
+     * [tripOn429] 为 true（默认）时 429 立即熔断该引擎（MyMemory/AI 路径，保持原行为）；
+     * 为 false（Google 主备双端点链）时普通限流 429 只标记 noRetry，由调用方在备用端点也失败后统一熔断，
+     * 避免主端点单侧 429 被误判为整页不可翻译；额度类 429（quota）无论该值如何都立即熔断（保持原行为）。
      */
     private fun fetchRaw(
         name: String,
@@ -227,12 +230,13 @@ class TranslateClient(
         headers: Map<String, String> = emptyMap(),
         body: String? = null,
         engineId: String? = null,
+        tripOn429: Boolean = true,
     ): FetchOutcome {
         var last: FetchOutcome = FetchOutcome.Fatal("$name 请求失败")
         var delayMs = retryBaseDelayMs
         repeat(MAX_ATTEMPTS) { attempt ->
             val outcome = runCatching { transport.request(url, method, headers, body) }.fold(
-                onSuccess = { resp -> classifyResponse(name, resp, engineId) },
+                onSuccess = { resp -> classifyResponse(name, resp, engineId, tripOn429) },
                 onFailure = { t ->
                     when (t) {
                         is SocketTimeoutException -> FetchOutcome.Retryable("$name 连接超时，请稍后重试")
@@ -256,13 +260,18 @@ class TranslateClient(
         return last
     }
 
-    private fun classifyResponse(name: String, resp: TranslateHttpResponse, engineId: String?): FetchOutcome {
+    private fun classifyResponse(
+        name: String,
+        resp: TranslateHttpResponse,
+        engineId: String?,
+        tripOn429: Boolean = true,
+    ): FetchOutcome {
         val code = resp.code
         if (code in 200..299) return FetchOutcome.Ok(resp.body)
         if (code == 429) {
             val quota = isQuotaBody(resp.body)
             val message = if (quota) quotaMessage(name) else "$name 请求过于频繁或额度不足（429）"
-            if (engineId != null) {
+            if (engineId != null && (tripOn429 || quota)) {
                 tripCircuit(engineId, "$message，已暂停本页剩余请求，请稍后再试")
             }
             return FetchOutcome.Retryable(message, quota = quota, noRetry = true)
@@ -308,24 +317,30 @@ class TranslateClient(
     /** 一组多 q：先主端点多 q，结构不符/失败时试备用端点多 q，最后逐条回退。 */
     private fun translateGoogleGroup(group: List<String>, target: TranslateTargetLang): List<AttemptResult> {
         val engineId = FreeTranslateEngine.GOOGLE.id
-        when (val fetched = fetchRaw("Google 免费翻译", buildGoogleGtxUrl(group, target), engineId = engineId)) {
+        when (val fetched = fetchRaw("Google 免费翻译", buildGoogleGtxUrl(group, target), engineId = engineId, tripOn429 = false)) {
             is FetchOutcome.Ok -> {
                 parseGoogleGtxMulti(fetched.body, group.size)?.let { list ->
                     return list.map { AttemptResult.Ok(it) }
                 }
                 // 响应结构与预期不符（例如服务端把多 q 拼成了一条）→ 往下走备用/逐条回退。
             }
-            is FetchOutcome.Retryable -> if (fetched.quota || fetched.noRetry) return group.map { fetched.toAttempt() }
+            // 主端点 429 不在此提前返回/熔断：先试备用端点，两端点都失败再统一收口。
+            is FetchOutcome.Retryable -> if (fetched.quota) return group.map { fetched.toAttempt() }
             is FetchOutcome.Fatal -> { /* 400 等也可能是多 q 本身的问题，继续试备用端点 */ }
         }
         if (isCircuitOpen(engineId)) return group.map { AttemptResult.Retryable(circuitMessage(engineId)) }
-        when (val fetched = fetchRaw("Google 免费翻译", buildGoogleClients5Url(group, target), engineId = engineId)) {
+        when (val fetched = fetchRaw("Google 免费翻译", buildGoogleClients5Url(group, target), engineId = engineId, tripOn429 = false)) {
             is FetchOutcome.Ok -> {
                 parseGoogleClients5Multi(fetched.body, group.size)?.let { list ->
                     return list.map { AttemptResult.Ok(it) }
                 }
             }
-            is FetchOutcome.Retryable -> if (fetched.quota || fetched.noRetry) return group.map { fetched.toAttempt() }
+            is FetchOutcome.Retryable ->
+                if (fetched.noRetry) {
+                    // 主备两端都 429：恢复原有熔断语义，并沿用原提示文案。
+                    if (!isCircuitOpen(engineId)) tripCircuit(engineId, "${fetched.message}，已暂停本页剩余请求，请稍后再试")
+                    return group.map { fetched.toAttempt() }
+                }
             is FetchOutcome.Fatal -> { /* 继续逐条回退 */ }
         }
         if (isCircuitOpen(engineId)) return group.map { AttemptResult.Retryable(circuitMessage(engineId)) }
@@ -344,16 +359,24 @@ class TranslateClient(
         if (isCircuitOpen(engineId)) return AttemptResult.Retryable(circuitMessage(engineId))
         val encoded = URLEncoder.encode(text, "UTF-8")
         val primaryUrl = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${target.googleCode}&dt=t&q=$encoded"
-        when (val fetched = fetchRaw("Google 免费翻译", primaryUrl, engineId = engineId)) {
+        when (val fetched = fetchRaw("Google 免费翻译", primaryUrl, engineId = engineId, tripOn429 = false)) {
             is FetchOutcome.Ok -> parseGoogleGtx(fetched.body)?.let { return AttemptResult.Ok(it) }
-            is FetchOutcome.Retryable -> if (fetched.quota || fetched.noRetry) return fetched.toAttempt()
+            // 主端点 429 不提前返回/熔断：先试备用端点，两端点都失败再统一收口（额度类 429 仍按原语义快速失败）。
+            is FetchOutcome.Retryable -> if (fetched.quota) return fetched.toAttempt()
             is FetchOutcome.Fatal -> { /* 回退到备用端点 */ }
         }
         if (isCircuitOpen(engineId)) return AttemptResult.Retryable(circuitMessage(engineId))
         val fallbackUrl = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${target.googleCode}&q=$encoded"
-        return when (val fetched = fetchRaw("Google 免费翻译", fallbackUrl, engineId = engineId)) {
+        return when (val fetched = fetchRaw("Google 免费翻译", fallbackUrl, engineId = engineId, tripOn429 = false)) {
             is FetchOutcome.Ok -> parseGoogleClients5(fetched.body)?.let { AttemptResult.Ok(it) }
                 ?: AttemptResult.Fatal("Google 翻译返回格式异常")
+            is FetchOutcome.Retryable -> {
+                if (fetched.noRetry && !isCircuitOpen(engineId)) {
+                    // 主备两端都 429：恢复原有熔断语义，并沿用原提示文案。
+                    tripCircuit(engineId, "${fetched.message}，已暂停本页剩余请求，请稍后再试")
+                }
+                fetched.toAttempt()
+            }
             else -> fetched.toAttempt()
         }
     }

@@ -222,6 +222,112 @@ class TranslateClientTest {
         assertEquals(listOf("你好世界"), (res as TranslateResult.Success).translations)
     }
 
+    // ---------- Google 429：主端点限流时回退备用端点，双端失败才熔断 ----------
+
+    @Test
+    fun googleMultiQ_primary429_fallsBackToClients5Success() {
+        val transport = FakeTransport { url, _, _ ->
+            if (url.contains("translate.googleapis.com")) {
+                TranslateHttpResponse(429, "rate limited")
+            } else {
+                TranslateHttpResponse(200, clients5MultiResponse(qParams(url).map { "译：$it" }))
+            }
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val texts = listOf("Hello", "World")
+        val res = client.translateBatch(texts, googleConfig(), null)
+        assertTrue("主端点 429 应回退备用端点并成功", res is TranslateResult.Success)
+        assertEquals(listOf("译：Hello", "译：World"), (res as TranslateResult.Success).translations)
+        assertEquals("主端点仅 1 次（429 不重试）", 1, transport.calls.count { it.contains("translate.googleapis.com") })
+        assertEquals("备用端点 1 次且成功", 1, transport.calls.count { it.contains("clients5.google.com") })
+    }
+
+    @Test
+    fun googleMultiQ_bothEndpoints429_failureAndCircuit() {
+        val transport = FakeTransport { _, _, _ -> TranslateHttpResponse(429, "rate limited") }
+        val client = TranslateClient(transport, sleeper = {})
+        val first = client.translateBatch(listOf("Alpha", "Beta"), googleConfig(), null)
+        assertTrue("双端点都 429 应整体失败", first is TranslateResult.Failure)
+        assertTrue((first as TranslateResult.Failure).message.contains("429"))
+        assertEquals("主端点 1 次 + 备用端点 1 次", 1, transport.calls.count { it.contains("translate.googleapis.com") })
+        assertEquals(1, transport.calls.count { it.contains("clients5.google.com") })
+        val before = transport.calls.size
+        val second = client.translateBatch(listOf("Gamma", "Delta"), googleConfig(), null)
+        assertTrue(second is TranslateResult.Failure)
+        assertTrue((second as TranslateResult.Failure).message.contains("已暂停本页剩余请求"))
+        assertEquals("熔断后本页剩余请求不再发出", before, transport.calls.size)
+    }
+
+    @Test
+    fun googleSingle_primary429_fallsBackToClients5Success() {
+        val transport = FakeTransport { url, _, _ ->
+            if (url.contains("translate.googleapis.com")) {
+                TranslateHttpResponse(429, "rate limited")
+            } else {
+                TranslateHttpResponse(200, "[[\"你好世界\",\"en\"]]")
+            }
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val res = client.translateGoogleSingle("Hello world", TranslateTargetLang.ZH_CN)
+        assertTrue(res is TranslateResult.Success)
+        assertEquals(listOf("你好世界"), (res as TranslateResult.Success).translations)
+        assertEquals(2, transport.calls.size)
+    }
+
+    @Test
+    fun googleSingle_bothEndpoints429_failureAndCircuit() {
+        val transport = FakeTransport { _, _, _ -> TranslateHttpResponse(429, "rate limited") }
+        val client = TranslateClient(transport, sleeper = {})
+        val first = client.translateGoogleSingle("Hello", TranslateTargetLang.ZH_CN)
+        assertTrue(first is TranslateResult.Failure)
+        assertTrue((first as TranslateResult.Failure).message.contains("429"))
+        assertEquals(1, transport.calls.count { it.contains("translate.googleapis.com") })
+        assertEquals(1, transport.calls.count { it.contains("clients5.google.com") })
+        val before = transport.calls.size
+        val second = client.translateGoogleSingle("World", TranslateTargetLang.ZH_CN)
+        assertTrue(second is TranslateResult.Failure)
+        assertTrue((second as TranslateResult.Failure).message.contains("已暂停本页剩余请求"))
+        assertEquals("熔断后不再发请求", before, transport.calls.size)
+    }
+
+    @Test
+    fun google_primaryQuota429_keepsImmediateCircuitBreak() {
+        val transport = FakeTransport { url, _, _ ->
+            if (url.contains("translate.googleapis.com")) {
+                TranslateHttpResponse(429, "YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY. RATE LIMIT EXCEEDED.")
+            } else {
+                TranslateHttpResponse(200, clients5MultiResponse(qParams(url).map { "译：$it" }))
+            }
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val res = client.translateBatch(listOf("Hello"), googleConfig(), null)
+        assertTrue(res is TranslateResult.Failure)
+        assertTrue((res as TranslateResult.Failure).message.contains("今日免费额度已用完"))
+        assertEquals("额度类 429 保持原语义：仅主端点 1 次，不再试备用", 1, transport.calls.size)
+    }
+
+    @Test
+    fun google_primary500_clients5429_reports429NotCircuit() {
+        val transport = FakeTransport { url, _, _ ->
+            if (url.contains("translate.googleapis.com")) {
+                TranslateHttpResponse(500, "boom")
+            } else {
+                TranslateHttpResponse(429, "rate limited")
+            }
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val res = client.translateGoogleSingle("Hello", TranslateTargetLang.ZH_CN)
+        assertTrue(res is TranslateResult.Failure)
+        val msg = (res as TranslateResult.Failure).message
+        assertTrue("应上报真实的 429 而非通用熔断文案", msg.contains("429"))
+        assertFalse(msg.contains("请求过于频繁，已暂停本页剩余请求，请稍后再试"))
+        assertEquals("主端点 500 重试共 3 次", 3, transport.calls.count { it.contains("translate.googleapis.com") })
+        assertEquals(1, transport.calls.count { it.contains("clients5.google.com") })
+        val before = transport.calls.size
+        client.translateGoogleSingle("World", TranslateTargetLang.ZH_CN)
+        assertEquals("双端失败已熔断，后续零请求", before, transport.calls.size)
+    }
+
     // ---------- MyMemory 并发 / 失败隔离 / 截断 / 额度 ----------
 
     @Test
