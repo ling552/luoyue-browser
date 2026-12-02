@@ -308,9 +308,11 @@ internal fun createBrowserWebView(
         }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+            // 自动弹窗可能为页面不断分配新 WebView；仅将用户明确手势触发的窗口交给界面层。
+            if (!isUserGesture) return false
             // 0.3.21：target=_blank / window.open() 开新窗口——交给界面以新标签页打开。
             // 回调负责把新 WebView 交给 transport 并 sendToTarget（见 BrowserScreen）。
-            return cb.onCreateWindow(view, isUserGesture, resultMsg)
+            return cb.onCreateWindow(view, true, resultMsg)
         }
 
         override fun onCloseWindow(view: WebView) {
