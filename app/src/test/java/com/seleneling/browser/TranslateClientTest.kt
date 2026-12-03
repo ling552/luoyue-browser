@@ -139,6 +139,22 @@ class TranslateClientTest {
         assertTrue(Thread.interrupted())
     }
 
+    @Test
+    fun googleInterruptedRetryDoesNotCallFallbackEndpoints() {
+        val transport = FakeTransport { _, _, _ -> TranslateHttpResponse(500, "temporary") }
+        val client = TranslateClient(transport, sleeper = { throw InterruptedException("cancelled") })
+        try {
+            val result = client.translateBatch(listOf("Hello"), googleConfig(), null)
+            assertTrue(result is TranslateResult.Failure)
+            assertTrue((result as TranslateResult.Failure).message.contains("取消"))
+            assertEquals("取消后只允许已经失败的主端点请求", 1, transport.calls.size)
+            assertTrue(transport.calls.single().contains("translate.googleapis.com"))
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
     // ---------- Google 多 q ----------
 
     @Test

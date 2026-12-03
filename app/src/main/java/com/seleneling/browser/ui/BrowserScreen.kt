@@ -757,7 +757,7 @@ fun BrowserScreen(
             com.seleneling.browser.contextmenu.MenuAction.COPY_IMAGE_URL -> copy(hit.imageUrl)
             com.seleneling.browser.contextmenu.MenuAction.SEARCH_IMAGE -> {
                 val u = com.seleneling.browser.contextmenu.ImageSearch.urlFor(
-                    settingsStore.current.searchEngine.name, hit.imageUrl.orEmpty(), settingsStore.current.customSearchTemplate,
+                    activeSearchEngine.name, hit.imageUrl.orEmpty(), settings.customSearchTemplate,
                 )
                 if (u != null) openInNewTab(u) else toast(context, "当前搜索引擎不支持以图搜图")
             }
