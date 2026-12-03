@@ -107,6 +107,18 @@ data class NavCover(
         visualMissed = false, reloadCount = 0,
     )
 
+    /**
+     * 0.3.25：WebView re-enters after the home page, overview, or an app route.
+     * Cover the retained document until its visible surface reports visual-ready.
+     * Keep the current navigation's retry budget, but discard stale completion timers.
+     */
+    fun onRevealStart(now: Long): NavCover = copy(
+        covering = true, awaitingStart = false, since = now,
+        pendingIntent = NavIntent.NONE, waitingHistoryCommit = false,
+        progressDone = false, committed = false, visualReady = false,
+        finished = false, finishedAt = 0L, visualMissed = false,
+    )
+
     /** 前进 / 后退 / 刷新之前调用。 */
     fun expect(intent: NavIntent, now: Long): NavCover = copy(pendingIntent = intent, intentAt = now)
 

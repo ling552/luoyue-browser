@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       release_notes:
-        description: '发布说明（中文，将原样写入 Release 描述）'
+        description: '发布说明（中文，将原样写入 Release 描述）；填 TEST_BUILD_ONLY_ARTIFACT 只生成构建工件，不创建公开预发布'
         required: true
         type: string
 
@@ -77,6 +77,9 @@ jobs:
           sed -i 's|<api-level>36</api-level>|<api-level>37</api-level>|' "$P37/package.xml"
           sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
           ls "$P37/source.properties" && grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
+
+      - name: Run JVM regression tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Decrypt release keystore
         env:
@@ -130,6 +133,7 @@ jobs:
           ls -la
 
       - name: Create pre-release
+        if: ${{ inputs.release_notes != 'TEST_BUILD_ONLY_ARTIFACT' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
@@ -137,7 +141,7 @@ jobs:
           set -e
           printf '%s\n' "$RELEASE_NOTES" > release-notes.md
           gh release create "$TAG" \
-            --target main \
+            --target "$GITHUB_SHA" \
             --title "落月浏览器 $TAG (Pre-release)" \
             --notes-file release-notes.md \
             --prerelease \

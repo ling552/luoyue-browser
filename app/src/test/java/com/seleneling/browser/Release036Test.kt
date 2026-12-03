@@ -46,6 +46,17 @@ class Release036Test {
     ) = s.onScroll(scrollY, density, canCollapse, userDriven, fromRelayout)
 
     /** 8d7022e 连续位移在 scrollY=0 时会把 56dp 底栏推出视口。 */
+    @Test fun pageSnap_hotScrollDoesNotCreateComposeStateForEveryDelta() {
+        val initial = PageSnap()
+        val first = initial.onScroll(12f, density, canCollapse = true, userDriven = true,
+            updateScrollBaseline = false, previousScrollYPx = 0f)
+        assertEquals(initial, first)
+        val second = first.onScroll(threshold + 1f, density, canCollapse = true, userDriven = true,
+            updateScrollBaseline = false, previousScrollYPx = 12f)
+        assertEquals(PageChrome.COLLAPSED, second.chrome)
+        assertTrue(second.animating)
+    }
+
     @Test fun translationLayout_clipsFixedBottomBarAtRest() {
         val webH = screen - nav
         val translation = IslandTransparent.pageTranslationY(band, 0f)

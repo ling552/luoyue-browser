@@ -251,11 +251,27 @@ object SearchSuggestions {
                     }
                 }
             }
-            // 神马 / 夸克等常见包装
-            o.optJSONObject("r")?.optJSONArray("item")?.let { arr ->
+            // 神马 / 夸克等常见包装（有的版本把 item 直接放在 r 数组中）。
+            o.optJSONArray("r")?.let { arr ->
                 return buildList {
                     for (i in 0 until arr.length()) {
                         arr.optJSONObject(i)?.let { firstString(it) }?.let { add(it) }
+                    }
+                }
+            }
+            o.optJSONObject("r")?.let { result ->
+                result.optJSONArray("item")?.let { arr ->
+                    return buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { firstString(it) }?.let { add(it) }
+                        }
+                    }
+                }
+                result.optJSONArray("r")?.let { arr ->
+                    return buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { firstString(it) }?.let { add(it) }
+                        }
                     }
                 }
             }
@@ -273,7 +289,7 @@ object SearchSuggestions {
     }
 
     private fun firstString(o: JSONObject): String? {
-        for (key in listOf("phrase", "word", "q", "key", "suggestion", "value", "name", "kw")) {
+        for (key in listOf("phrase", "word", "q", "key", "suggestion", "value", "name", "kw", "w", "k")) {
             val v = o.optString(key)
             if (v.isNotBlank()) return v
         }

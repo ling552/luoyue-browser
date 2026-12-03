@@ -21,6 +21,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CoreLogicTest {
+    @Test fun addressBarSubmitSearchesDomainLikeTextButOpensExplicitUrls() {
+        val template = "https://search.example/?q=%s"
+        assertEquals("https://search.example/?q=example.com", AddressInput.submit("example.com", template))
+        assertEquals("https://search.example/?q=taobao.com", AddressInput.submit("taobao.com", template))
+        assertEquals("https://example.com/path", AddressInput.submit("https://example.com/path", template))
+        assertNull(AddressInput.submit(" javascript:alert(1) ", template))
+    }
+
     @Test fun addressResolvesHostsAndSearch() {
         assertEquals("https://example.com", AddressInput.resolve("example.com"))
         assertEquals("https://www.bing.com/search?q=%E8%90%BD%E6%9C%88%20%E6%B5%8F%E8%A7%88%E5%99%A8", AddressInput.resolve("落月 浏览器"))

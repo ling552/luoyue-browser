@@ -26,6 +26,17 @@ class NavCoverTest {
         c = c.onVisualStateReady(); assertFalse(c.covering)
     }
 
+    @Test fun returningToHiddenWebViewCoversUntilItsVisualStateIsReady() {
+        val page = covered().onProgress(1f, now = 10L).onPageFinished(now = 20L)
+        val reveal = page.onVisualStateReady().onRevealStart(2_000L)
+        assertTrue(reveal.covering)
+        assertFalse(reveal.awaitingStart)
+        assertFalse(reveal.finished)
+        assertEquals(0L, reveal.finishedAt)
+        assertFalse(reveal.visualReady)
+        assertFalse(reveal.onVisualStateReady().covering)
+    }
+
     @Test fun pageInitiatedNavigationCoversAtPageStarted() {
         var c = NavCover().onPageStarted(10)
         assertTrue(c.covering)

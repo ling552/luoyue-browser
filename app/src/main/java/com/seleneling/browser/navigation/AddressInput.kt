@@ -21,6 +21,19 @@ object AddressInput {
     }
 
     /**
+     * 地址栏提交：仅含显式 http(s) URL 时导航；其余输入（包括域名形态文本）执行搜索。
+     */
+    fun submit(raw: String, searchTemplate: String = DEFAULT_SEARCH_TEMPLATE): String? {
+        val query = raw.trim()
+        if (query.isEmpty() || query.startsWith("javascript:", ignoreCase = true)) return null
+        return if (query.startsWith("http://", ignoreCase = true) || query.startsWith("https://", ignoreCase = true)) {
+            query
+        } else {
+            search(query, searchTemplate)
+        }
+    }
+
+    /**
      * 明确的「搜索」：始终按模板拼搜索网址，不把关键词当成网址打开。
      * 关键词按 UTF-8 编码，空格写成 %20。
      */

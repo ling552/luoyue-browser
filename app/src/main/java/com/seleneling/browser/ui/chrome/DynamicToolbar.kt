@@ -281,26 +281,34 @@ object IslandTransparent {
             canCollapse: Boolean,
             userDriven: Boolean,
             fromRelayout: Boolean = false,
+            updateScrollBaseline: Boolean = true,
+            previousScrollYPx: Float = lastScrollY,
         ): PageSnap {
             if (animating || suppressScrollTriggers || fromRelayout) {
                 val clear = !animating && (suppressScrollTriggers || fromRelayout)
-                return copy(lastScrollY = scrollYPx, suppressScrollTriggers = if (clear) false else suppressScrollTriggers)
+                return copy(
+                    lastScrollY = if (updateScrollBaseline) scrollYPx else lastScrollY,
+                    suppressScrollTriggers = if (clear) false else suppressScrollTriggers,
+                )
             }
             val thresholdPx = COLLAPSE_THRESHOLD_DP * density.coerceAtLeast(0f)
             val next = when (chrome) {
                 PageChrome.EXPANDED -> {
-                    val scrollingUp = scrollYPx > lastScrollY
+                    val scrollingUp = scrollYPx > previousScrollYPx
                     if (userDriven && canCollapse && scrollingUp && scrollYPx > thresholdPx) PageChrome.COLLAPSED
                     else PageChrome.EXPANDED
                 }
                 PageChrome.COLLAPSED -> {
                     // 用户滚回顶部过程中到达 0；已在顶部的下拉（PTR）或钳位到 0 都不展开。
-                    val reachedTop = scrollYPx <= 0f && lastScrollY > 0f
+                    val reachedTop = scrollYPx <= 0f && previousScrollYPx > 0f
                     if (userDriven && reachedTop) PageChrome.EXPANDED else PageChrome.COLLAPSED
                 }
             }
-            return if (next == chrome) copy(lastScrollY = scrollYPx)
-            else copy(chrome = next, animating = true, suppressScrollTriggers = true, lastScrollY = scrollYPx)
+            return when {
+                next != chrome -> copy(chrome = next, animating = true, suppressScrollTriggers = true, lastScrollY = scrollYPx)
+                updateScrollBaseline && scrollYPx != lastScrollY -> copy(lastScrollY = scrollYPx)
+                else -> this
+            }
         }
 
         /** 布局尺寸变化后同步 scrollY 基线，不翻转状态。动画结束后借此消化一次重排 / 钳位。 */

@@ -83,7 +83,7 @@ class Release0321Test {
 
     private fun callbacks(
         onExternal: (String) -> Unit = {},
-        onCreateWindow: (WebView, Message) -> Boolean = { _, _ -> false },
+        onCreateWindow: (WebView, Boolean, Message) -> Boolean = { _, _, _ -> false },
         onCloseWindow: (WebView) -> Unit = {},
     ) = WebCallbacks(
         onBlocked = {},
@@ -135,7 +135,7 @@ class Release0321Test {
 
     @Test fun createWindowHandsTransportToNewWebView() {
         var handed: WebView? = null
-        val view = browserView(callbacks(onCreateWindow = { _, msg ->
+        val view = browserView(callbacks(onCreateWindow = { _, _, msg ->
             val transport = msg.obj as WebView.WebViewTransport
             // 模拟 BrowserScreen 接线：建一个新 WebView 交给 transport
             val popup = browserView(callbacks())
@@ -151,6 +151,19 @@ class Release0321Test {
         assertNotNull(handed)
         assertNotSame("新窗口是独立的 WebView，原标签不动", view, handed)
         assertEquals(handed, transport.getWebView())
+    }
+
+    @Test fun createWindowRejectsWithoutUserGesture() {
+        var callbackCount = 0
+        val view = browserView(callbacks(onCreateWindow = { _, _, _ ->
+            callbackCount++
+            true
+        }))
+        val chrome = view.webChromeClient ?: error("createBrowserWebView must set a WebChromeClient")
+        val msg = Message.obtain()
+        msg.obj = view.WebViewTransport()
+        assertFalse("script-created popups must not allocate tabs", chrome.onCreateWindow(view, false, false, msg))
+        assertEquals(0, callbackCount)
     }
 
     @Test fun closeWindowIsReported() {

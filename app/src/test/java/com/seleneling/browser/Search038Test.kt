@@ -264,6 +264,8 @@ class Search038Test {
         assertEquals(listOf("ww"), SearchSuggestions.parse("""{"result":[{"word":"ww"}]}"""))
         assertEquals(listOf("ph"), SearchSuggestions.parse("""[{"phrase":"ph"}]"""))
         assertEquals(listOf("k1"), SearchSuggestions.parse("""{"gossip":{"results":[{"key":"k1"}]}}"""))
+        assertEquals(listOf("quark one", "quark two"), SearchSuggestions.parse("""{"r":[{"w":"quark one"},{"w":"quark two"}]}"""))
+        assertEquals(listOf("yahoo one"), SearchSuggestions.parse("""{"r":[{"k":"yahoo one"}]}"""))
         assertTrue(SearchSuggestions.parse(null).isEmpty())
     }
 

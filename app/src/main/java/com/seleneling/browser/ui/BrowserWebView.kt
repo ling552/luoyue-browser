@@ -24,6 +24,22 @@ import com.seleneling.browser.script.ScriptLinks
 
 /** 暴露受保护的滚动范围，供条带滞回判定「收起后范围是否仍大于 48dp」。 */
 internal class LuoYueWebView(context: android.content.Context) : WebView(context) {
+    private val visualStateRequests = VisualStateRequests()
+    var visualReadySeen: Boolean = false
+        private set
+
+    fun beginVisualStateGeneration() {
+        visualStateRequests.beginNavigation()
+        visualReadySeen = false
+    }
+
+    fun requestVisualState(onReady: () -> Unit) {
+        visualStateRequests.request(this) {
+            visualReadySeen = true
+            onReady()
+        }
+    }
+
     fun verticalScrollRangePx(): Float = com.seleneling.browser.ui.chrome.IslandTransparent.PageSnap.scrollRangePx(
         computeVerticalScrollRange(),
         computeVerticalScrollExtent(),
@@ -59,7 +75,7 @@ internal class WebCallbacks(
     val onVisualStateReady: () -> Unit = {},
     /** 0.3.21：网页请求开新窗口（target=_blank / window.open）。参数为新窗口的 WebView
      * 与 transport 消息；返回 true = 已接管（建新标签页）。 */
-    val onCreateWindow: (WebView, android.os.Message) -> Boolean = { _, _ -> false },
+    val onCreateWindow: (WebView, Boolean, android.os.Message) -> Boolean = { _, _, _ -> false },
     /** 0.3.21：网页调用 window.close() 关掉它开的窗口。 */
     val onCloseWindow: (WebView) -> Unit = {},
     /** 0.3.7：主框架出错（将显示错误页，揭开盖板）。子框架错误不要回调。 */
@@ -156,11 +172,9 @@ internal fun createBrowserWebView(
     // 新 id 会作废 onPageStarted 的申请（VisualStateRequests 只认最新 id），快页 /
     // 缓存页在 onPageFinished 之前就已画好时，补申请再无新的视觉变化可触发回调，
     // visualReady 永远等不到，只能靠 2.5 秒兜底。
-    val visualRequests = VisualStateRequests()
-    var visualReadySeen = false
-    fun requestVisualState(view: WebView) = visualRequests.request(view) {
-        visualReadySeen = true
-        cb.onVisualStateReady()
+    fun requestVisualState(view: WebView) {
+        val webView = view as? LuoYueWebView ?: return
+        webView.requestVisualState { cb.onVisualStateReady() }
     }
     view.setOnScrollChangeListener { v, _, scrollY, _, oldScrollY ->
         cb.onScroll(scrollY - oldScrollY, scrollY <= 0, !v.canScrollVertically(1))
@@ -183,8 +197,7 @@ internal fun createBrowserWebView(
             // 0.3.21：每次导航申请一次视觉状态回调——「内容真正可画」才是揭开盖板的信号。
             // 0.3.22：新导航开始，清掉上一导航未完成的申请（旧 id 的回调晚到直接丢弃），
             // 再申请本次的；同一次导航内的多次申请都有效，任一到达即就绪。
-            visualRequests.beginNavigation()
-            visualReadySeen = false
+            (view as? LuoYueWebView)?.beginVisualStateGeneration()
             lastVisitedUrl = url
             requestVisualState(view)
             cb.onPageStart(url)
@@ -289,7 +302,7 @@ internal fun createBrowserWebView(
             // 补申请的新 id 会作废它（0.3.21 的 VisualStateRequests 只认最新 id）；快页 /
             // 缓存页在 onPageFinished 之前就已画好时，补申请再无新的视觉变化可触发回调，
             // visualReady 永远等不到。已就绪时不再申请。导航内多 id 有效见 VisualStateRequests。
-            if (!visualReadySeen) requestVisualState(view)
+            if ((view as? LuoYueWebView)?.visualReadySeen != true) requestVisualState(view)
             view.evaluateJavascript(
                 """(function(){var m=document.querySelector('meta[name="theme-color"]');return m?m.content:"";})()""",
             ) { raw -> cb.onThemeColor(parseCssColor(raw)) }
@@ -308,9 +321,11 @@ internal fun createBrowserWebView(
         }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+            // 自动弹窗可能为页面不断分配新 WebView；仅将用户明确手势触发的窗口交给界面层。
+            if (!isUserGesture) return false
             // 0.3.21：target=_blank / window.open() 开新窗口——交给界面以新标签页打开。
             // 回调负责把新 WebView 交给 transport 并 sendToTarget（见 BrowserScreen）。
-            return cb.onCreateWindow(view, resultMsg)
+            return cb.onCreateWindow(view, true, resultMsg)
         }
 
         override fun onCloseWindow(view: WebView) {
