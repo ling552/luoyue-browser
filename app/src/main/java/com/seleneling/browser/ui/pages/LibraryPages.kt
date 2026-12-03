@@ -97,6 +97,7 @@ import com.seleneling.browser.download.DownloadSpeeds
 import com.seleneling.browser.download.DownloadPresentation
 import com.seleneling.browser.download.DownloadStatus
 import com.seleneling.browser.ui.components.EmptyHint
+import com.seleneling.browser.ui.components.SiteIcon
 import com.seleneling.browser.ui.components.floatingBottomInset
 import com.seleneling.browser.ui.components.FullPage
 import com.seleneling.browser.ui.components.LyBottomSheet
@@ -1060,18 +1061,14 @@ private fun BookmarkRow(
         showDivider = showDivider,
         onClick = onClick,
         leading = {
-            Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
-                    .background(Color(FavoriteTiles.colorFor(bookmark))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    FavoriteTiles.labelFor(bookmark),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+            SiteIcon(
+                url = bookmark.url,
+                title = bookmark.title,
+                size = 38.dp,
+                shape = RoundedCornerShape(10.dp),
+                fallbackBackground = Color(FavoriteTiles.colorFor(bookmark)),
+                permanent = true,
+            )
         },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {

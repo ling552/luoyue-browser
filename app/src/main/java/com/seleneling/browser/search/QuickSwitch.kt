@@ -38,8 +38,8 @@ object QuickSwitch {
     val CATALOG: List<SearchEngine> = SearchEngine.entries.filter { it.quickSwitchable }
 
     /**
-     * 默认引擎之后按此顺序填格（跳过已是默认的那一项）：谷歌、必应、DuckDuckGo、搜狗、百度。
-     * 满格即停，并尊重挖孔缩小后的两侧容量。
+     * 默认引擎之后优先按谷歌、必应、DuckDuckGo、搜狗、百度填格，再按目录补足空位；
+     * 默认引擎自身不占格，最多可配置六格其它引擎。
      */
     val FILL_AFTER_DEFAULT: List<SearchEngine> = listOf(
         SearchEngine.GOOGLE, SearchEngine.BING,
@@ -102,10 +102,11 @@ object QuickSwitch {
         val seed = buildList {
             if (defaultEngine.quickSwitchable) add(defaultEngine)
             FILL_AFTER_DEFAULT.forEach { if (it != defaultEngine) add(it) }
+            CATALOG.forEach { if (it != defaultEngine && it !in this) add(it) }
         }
         val placed = mutableListOf<SearchEngine>()
         for (e in seed) {
-            if (e in place(placed + e, defaultEngine, sides).fitted) placed += e
+            if (e in place(placed + e, defaultEngine, sides, freeDefault = true).fitted) placed += e
         }
         return placed
     }
@@ -114,20 +115,25 @@ object QuickSwitch {
     fun promoteDefault(list: List<SearchEngine>, defaultEngine: SearchEngine): List<SearchEngine> {
         val rest = list.filter { it != defaultEngine && it.quickSwitchable }
         val seed = if (defaultEngine.quickSwitchable) listOf(defaultEngine) + rest else rest
-        return fitFromFront(seed)
+        return fitFromFront(seed, defaultEngine = defaultEngine)
     }
 
     fun sanitize(list: List<SearchEngine>, defaultEngine: SearchEngine): List<SearchEngine> {
         val unique = linkedSetOf<SearchEngine>()
         if (defaultEngine.quickSwitchable) unique += defaultEngine
         list.filter { it.quickSwitchable }.forEach { unique += it }
-        return fitFromFront(unique.toList())
+        return fitFromFront(unique.toList(), defaultEngine = defaultEngine)
     }
 
-    fun fitFromFront(list: List<SearchEngine>, total: Int = TOTAL_SLOTS): List<SearchEngine> {
+    fun fitFromFront(
+        list: List<SearchEngine>,
+        total: Int = TOTAL_SLOTS,
+        defaultEngine: SearchEngine? = list.firstOrNull(),
+    ): List<SearchEngine> {
         val out = mutableListOf<SearchEngine>()
         var used = 0
         for (e in list) {
+            if (e == defaultEngine) { out += e; continue }
             val c = slotCost(e)
             if (used + c > total) continue
             out += e
@@ -314,7 +320,7 @@ object QuickSwitch {
         val swapped = packed.toMutableList()
         swapped[0] = target
         swapped[idx] = current
-        return fitFromFront(swapped)
+        return fitFromFront(swapped, defaultEngine = target)
     }
 
     /**
@@ -336,17 +342,22 @@ object QuickSwitch {
         return shown
     }
 
-    /** 不滤当前引擎、不补空位的原始摆放：存储列表的容量核算（[defaultListFor]、[editor]、[remainingSides]）用它。 */
+    /** 不补空位的原始摆放：默认引擎免费，其它引擎按实际格数核算。 */
     private fun place(
         chosen: List<SearchEngine>,
         current: SearchEngine,
         sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
+        freeDefault: Boolean = false,
     ): Layout {
         val left = mutableListOf<Chip>()
         val right = mutableListOf<Chip>()
         var leftUsed = 0
         var rightUsed = 0
         for (e in chosen.filter { it.quickSwitchable }) {
+            if (freeDefault && e == current) {
+                left += Chip(e, 0, true)
+                continue
+            }
             val cost = slotCost(e)
             val chip = Chip(e, cost, e == current)
             when {
@@ -370,7 +381,7 @@ object QuickSwitch {
         chosen: List<SearchEngine>,
         current: SearchEngine,
         sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
-    ): Layout = place(displayList(chosen, current, sides), current, sides)
+    ): Layout = place(displayList(chosen, current, sides), current, sides, freeDefault = true)
 
     data class Option(
         val engine: SearchEngine,
@@ -401,23 +412,22 @@ object QuickSwitch {
         sides: SideSlots = SideSlots(SLOTS_PER_SIDE, SLOTS_PER_SIDE),
     ): Editor {
         val packed = sanitize(selected, defaultEngine)
-        // 容量核算（已用 / 剩余 / 还差几格）按存储列表算：默认引擎占格、补位不占格，
-        // 否则条带补满后所有未选引擎都会被误判为放不下。
-        val storedLay = place(packed, defaultEngine, sides)
+        // 默认引擎保持选中但不占格；只有显式选择的其它引擎计入容量。
+        val storedLay = place(packed, defaultEngine, sides, freeDefault = true)
         // 预览条是工具栏同款：不显示当前引擎、空位自动补齐。
         val lay = layout(packed, defaultEngine, sides)
         val fittedSet = storedLay.fitted.toSet()
         val list = packed.filter { it in fittedSet }
-        val remainingBySide = remainingSides(list, sides)
+        val remainingBySide = remainingSides(list, sides, defaultEngine)
         val options = buildList {
             // 已选（用户顺序，默认已在第一）
             for (e in list) {
                 val cost = slotCost(e)
                 val isDef = e == defaultEngine && defaultEngine.quickSwitchable
                 add(Option(
-                    engine = e, cost = cost, selected = true,
+                    engine = e, cost = if (isDef) 0 else cost, selected = true,
                     enabled = !isDef, isDefault = isDef,
-                    detail = if (isDef) "$cost 格 · $DEFAULT_TAG" else "$cost 格",
+                    detail = if (isDef) "免费 · $DEFAULT_TAG" else "$cost 格",
                 ))
             }
             // 未选：按目录顺序
@@ -438,8 +448,12 @@ object QuickSwitch {
     }
 
     /** 当前左右两侧分别还剩几格（按存储列表算，不含条带补位）。 */
-    fun remainingSides(selected: List<SearchEngine>, sides: SideSlots): Pair<Int, Int> {
-        val lay = place(selected, selected.firstOrNull() ?: SearchEngine.FALLBACK, sides)
+    fun remainingSides(
+        selected: List<SearchEngine>,
+        sides: SideSlots,
+        defaultEngine: SearchEngine = selected.firstOrNull() ?: SearchEngine.FALLBACK,
+    ): Pair<Int, Int> {
+        val lay = place(selected, defaultEngine, sides, freeDefault = true)
         val leftUsed = lay.left.sumOf { it.cost }
         val rightUsed = lay.right.sumOf { it.cost }
         return (sides.left - leftUsed).coerceAtLeast(0) to (sides.right - rightUsed).coerceAtLeast(0)

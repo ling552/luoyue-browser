@@ -69,11 +69,14 @@ private sealed interface FetchOutcome {
     data class Retryable(val message: String, val quota: Boolean = false, val noRetry: Boolean = false) : FetchOutcome
     /** 不重试：400 / 401 / 403 / 404 等。 */
     data class Fatal(val message: String) : FetchOutcome
+    /** 任务被关闭或线程被中断；调用方必须停止后续端点回退。 */
+    data class Cancelled(val message: String = "翻译已取消") : FetchOutcome
 
     fun toAttempt(): AttemptResult = when (this) {
         is Ok -> AttemptResult.Ok(body)
         is Retryable -> AttemptResult.Retryable(message, quota)
         is Fatal -> AttemptResult.Fatal(message)
+        is Cancelled -> AttemptResult.Cancelled(message)
     }
 }
 
@@ -82,12 +85,14 @@ private sealed interface AttemptResult {
     data class Ok(val text: String) : AttemptResult
     data class Retryable(override val message: String, val quota: Boolean = false) : AttemptResult
     data class Fatal(override val message: String) : AttemptResult
+    data class Cancelled(override val message: String) : AttemptResult
 
     val message: String?
         get() = when (this) {
             is Ok -> null
             is Retryable -> message
             is Fatal -> message
+            is Cancelled -> message
         }
 }
 
@@ -247,11 +252,17 @@ class TranslateClient(
             when (outcome) {
                 is FetchOutcome.Ok -> return outcome
                 is FetchOutcome.Fatal -> return outcome
+                is FetchOutcome.Cancelled -> return outcome
                 is FetchOutcome.Retryable -> {
                     last = outcome
                     if (outcome.quota || outcome.noRetry) return outcome
                     if (attempt < MAX_ATTEMPTS - 1) {
-                        sleeper(delayMs)
+                        try {
+                            sleeper(delayMs)
+                        } catch (interrupted: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return FetchOutcome.Cancelled()
+                        }
                         delayMs *= 2
                     }
                 }
@@ -290,7 +301,11 @@ class TranslateClient(
         var firstFailure: String? = null
         var offset = 0
         for (group in splitGoogleGroups(texts, target)) {
-            translateGoogleGroup(group, target).forEachIndexed { pos, outcome ->
+            val groupOutcomes = translateGoogleGroup(group, target)
+            groupOutcomes.filterIsInstance<AttemptResult.Cancelled>().firstOrNull()?.let {
+                return TranslateResult.Failure(it.message)
+            }
+            groupOutcomes.forEachIndexed { pos, outcome ->
                 when (outcome) {
                     is AttemptResult.Ok -> results[offset + pos] = outcome.text
                     else -> {
@@ -326,6 +341,7 @@ class TranslateClient(
             }
             // 主端点 429 不在此提前返回/熔断：先试备用端点，两端点都失败再统一收口。
             is FetchOutcome.Retryable -> if (fetched.quota) return group.map { fetched.toAttempt() }
+            is FetchOutcome.Cancelled -> return group.map { fetched.toAttempt() }
             is FetchOutcome.Fatal -> { /* 400 等也可能是多 q 本身的问题，继续试备用端点 */ }
         }
         if (isCircuitOpen(engineId)) return group.map { AttemptResult.Retryable(circuitMessage(engineId)) }
@@ -335,6 +351,7 @@ class TranslateClient(
                     return list.map { AttemptResult.Ok(it) }
                 }
             }
+            is FetchOutcome.Cancelled -> return group.map { fetched.toAttempt() }
             is FetchOutcome.Retryable ->
                 if (fetched.noRetry) {
                     // 主备两端都 429：恢复原有熔断语义，并沿用原提示文案。
@@ -363,6 +380,7 @@ class TranslateClient(
             is FetchOutcome.Ok -> parseGoogleGtx(fetched.body)?.let { return AttemptResult.Ok(it) }
             // 主端点 429 不提前返回/熔断：先试备用端点，两端点都失败再统一收口（额度类 429 仍按原语义快速失败）。
             is FetchOutcome.Retryable -> if (fetched.quota) return fetched.toAttempt()
+            is FetchOutcome.Cancelled -> return fetched.toAttempt()
             is FetchOutcome.Fatal -> { /* 回退到备用端点 */ }
         }
         if (isCircuitOpen(engineId)) return AttemptResult.Retryable(circuitMessage(engineId))

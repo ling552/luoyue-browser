@@ -48,13 +48,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,7 +139,9 @@ fun FavoritesHome(
     transparent: Boolean = false,
     logoCornerPercent: Int = HomeIconShape.DEFAULT_LOGO,
     favoriteCornerPercent: Int = HomeIconShape.DEFAULT_FAVORITE,
+    onSearch: (String) -> Unit = {},
 ) {
+    var searchText by rememberSaveable { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<Bookmark?>(null) }
     var reordering by remember { mutableStateOf(false) }
     var draggingId by remember { mutableStateOf<Long?>(null) }
@@ -211,6 +219,26 @@ fun FavoritesHome(
                 )
             }
         }
+        Spacer(Modifier.height(18.dp))
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = { searchText = it },
+            modifier = Modifier.fillMaxWidth().height(56.dp).testTag("home-search-field"),
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp),
+            placeholder = { Text("搜索或输入网址") },
+            leadingIcon = { LyIcon(LyIcons.Search, null, LyTextSecondary, size = 20.dp) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = {
+                val query = searchText.trim()
+                if (query.isNotEmpty()) { onSearch(query); searchText = "" }
+            }),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = LySurface, unfocusedContainerColor = LySurface,
+                disabledContainerColor = LySurface, focusedIndicatorColor = LyAccent,
+                unfocusedIndicatorColor = LyDivider,
+            ),
+        )
         Spacer(Modifier.height(18.dp))
         if (inReorder) {
             Box(Modifier.fillMaxWidth().padding(bottom = 10.dp), contentAlignment = Alignment.Center) {
@@ -571,7 +599,7 @@ private fun FavoriteTile(
                 ) {
                     SiteIcon(
                         url = b.url, title = b.title, size = 40.dp, modifier = Modifier.fillMaxSize(),
-                        fallbackBackground = Color(FavoriteTiles.colorFor(b)),
+                        fallbackBackground = Color(FavoriteTiles.colorFor(b)), permanent = true,
                     )
                     FavoritesCardColors.iconStroke(LocalLyPalette.current.isDark)?.let { stroke ->
                         Box(Modifier.fillMaxSize().border(FavoritesCardColors.IconStrokeWidth, stroke, tileShape))

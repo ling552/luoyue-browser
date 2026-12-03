@@ -62,7 +62,7 @@ class QuickSwitchDefaultRowTest {
     @Test fun defaultRowIsDisabledAndKeepsCurrentDefaultTag() {
         openPage()
         rule.onNodeWithText("百度").assertIsDisplayed().assertIsNotEnabled()
-        rule.onNodeWithText("1 格 · 当前默认").assertIsDisplayed()
+        rule.onNodeWithText("免费 · 当前默认").assertIsDisplayed()
     }
 
     @Test fun tappingDefaultRowChangesNothing() {
