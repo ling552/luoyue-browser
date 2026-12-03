@@ -142,7 +142,7 @@ class Search038Test {
         assertEquals(0, narrow.remaining)
         // displayList 本身：补进来的是显示，不是存储
         assertEquals(
-            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK, SearchEngine.YANDEX),
+            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK),
             QuickSwitch.displayList(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING),
         )
     }
