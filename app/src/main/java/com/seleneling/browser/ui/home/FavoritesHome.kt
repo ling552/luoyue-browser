@@ -120,7 +120,6 @@ fun FavoritesHome(
     isIncognito: Boolean,
     onWallpaper: Boolean,
     onOpen: (Bookmark) -> Unit,
-    onSearch: (String) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(),
     modifier: Modifier = Modifier,
     /** 点顶部落月图标：进入快捷中心。 */
@@ -140,6 +139,7 @@ fun FavoritesHome(
     transparent: Boolean = false,
     logoCornerPercent: Int = HomeIconShape.DEFAULT_LOGO,
     favoriteCornerPercent: Int = HomeIconShape.DEFAULT_FAVORITE,
+    onSearch: (String) -> Unit = {},
 ) {
     var searchText by rememberSaveable { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<Bookmark?>(null) }
