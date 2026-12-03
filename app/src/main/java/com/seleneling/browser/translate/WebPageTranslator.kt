@@ -202,8 +202,9 @@ class WebPageTranslator(
             )
             val hostSnap = currentHost
             val useMemory = !isIncognito && cfg.rememberSiteTranslations && memoryCache != null && hostSnap.isNotBlank()
-            pool.execute {
-                if (gen != generation.get() || !active) return@execute
+            runCatching {
+                pool.execute {
+                    if (gen != generation.get() || !active) return@execute
                 val cachedHits = if (useMemory) {
                     memoryCache.lookup(hostSnap, cfg.targetLang, texts)
                 } else {
@@ -256,6 +257,17 @@ class WebPageTranslator(
                             ),
                         )
                     }
+                }
+                }
+            }.onFailure { error ->
+                if (error !is java.util.concurrent.RejectedExecutionException) throw error
+                if (gen == generation.get() && active) {
+                    markFailedBatch(batchId)
+                    emit(PageTranslateState(
+                        active = true, translating = false, translatedCount = doneCount,
+                        totalCount = totalCount, engineLabel = activeEngineLabel,
+                        displayMode = cfg.displayMode, error = "翻译任务已取消",
+                    ))
                 }
             }
         }

@@ -78,6 +78,7 @@ fun SiteIcon(
      * 透出底色（主页收藏格曾因此透出紫色）。不传时字母兜底保持透明。
      */
     fallbackBackground: Color? = null,
+    permanent: Boolean = false,
 ) {
     val context = LocalContext.current
     val loader = LocalFaviconLoader.current
@@ -87,7 +88,7 @@ fun SiteIcon(
     val targetPx = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(1)
     var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(url, loader, networkEnabled, loadingEnabled, targetPx) {
+    LaunchedEffect(url, loader, networkEnabled, loadingEnabled, permanent, targetPx) {
         bitmap = null
         if (url.isBlank()) return@LaunchedEffect
         // false 是硬关闭：loader/仓库/磁盘/网络全都不碰，直接保留字母兜底。
@@ -97,7 +98,7 @@ fun SiteIcon(
         val bytes = withContext(Dispatchers.IO) {
             when {
                 loader != null -> runCatching { loader.load(url) }.getOrNull()
-                else -> runCatching { FaviconRepository.from(context).load(url) }.getOrNull()
+                else -> runCatching { FaviconRepository.from(context).load(url, permanent = permanent) }.getOrNull()
             }
         } ?: return@LaunchedEffect
         val decoded = withContext(Dispatchers.IO) { decodeFavicon(bytes, targetPx) } ?: return@LaunchedEffect

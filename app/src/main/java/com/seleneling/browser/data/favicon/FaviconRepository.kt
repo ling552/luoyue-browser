@@ -44,6 +44,7 @@ fun interface FaviconTransport {
  */
 class FaviconRepository(
     cacheDir: File?,
+    pinnedCacheDir: File? = null,
     private val transport: FaviconTransport = HttpFaviconTransport(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val imageInspector: (ByteArray) -> FaviconImageInfo? = ::inspectImage,
@@ -64,6 +65,7 @@ class FaviconRepository(
     private data class MemoryEntry(val storedAt: Long, val bytes: ByteArray?, val expiresAt: Long)
 
     private val disk = FaviconDiskCache(cacheDir)
+    private val pinned = PinnedFaviconCache(pinnedCacheDir)
     private val memory = LinkedHashMap<String, MemoryEntry>()
     private val memoryLock = Any()
     private val cacheMutex = Mutex()
@@ -72,12 +74,22 @@ class FaviconRepository(
     private val scope = CoroutineScope(SupervisorJob() + io)
     private val permits = Semaphore(concurrency.coerceAtLeast(1))
 
-    suspend fun load(pageUrl: String): ByteArray? {
+    suspend fun load(pageUrl: String, permanent: Boolean = false): ByteArray? {
         val normalized = FaviconUrls.normalizeHttpUrl(pageUrl) ?: return null
         val key = FaviconUrls.pageOrigin(normalized) ?: normalized
 
-        cacheMutex.withLock {
-            memoryEntry(key, clock())?.let { return it.bytes }
+        if (permanent) {
+            val pinnedBytes = withContext(io) { pinned.read(key) }
+            if (pinnedBytes != null) {
+                if (validImage(pinnedBytes)) return pinnedBytes
+                withContext(io) { pinned.delete(key) }
+            }
+        }
+
+        val memoryHit = cacheMutex.withLock { memoryEntry(key, clock()) }
+        if (memoryHit != null) {
+            memoryHit.bytes?.let { bytes -> if (permanent) withContext(io) { pinned.write(key, bytes) } }
+            return memoryHit.bytes
         }
 
         val deferred = cacheMutex.withLock {
@@ -85,10 +97,12 @@ class FaviconRepository(
             inFlight[key] ?: scope.async { fetchAndCache(normalized, key) }.also { inFlight[key] = it }
         }
         if (deferred == null) {
-            return cacheMutex.withLock { memoryEntry(key, clock())?.bytes }
+            val cached = cacheMutex.withLock { memoryEntry(key, clock())?.bytes }
+            if (permanent && cached != null) withContext(io) { pinned.write(key, cached) }
+            return cached
         }
         return try {
-            deferred.await()
+            deferred.await()?.also { bytes -> if (permanent) withContext(io) { pinned.write(key, bytes) } }
         } finally {
             cacheMutex.withLock {
                 if (inFlight[key] === deferred) inFlight.remove(key)
@@ -212,7 +226,11 @@ class FaviconRepository(
         @Volatile private var shared: FaviconRepository? = null
 
         fun from(context: Context): FaviconRepository = shared ?: synchronized(this) {
-            shared ?: FaviconRepository(File(context.applicationContext.cacheDir, "favicons")).also { shared = it }
+            val app = context.applicationContext
+            shared ?: FaviconRepository(
+                cacheDir = File(app.cacheDir, "favicons"),
+                pinnedCacheDir = File(app.filesDir, "favicons-pinned"),
+            ).also { shared = it }
         }
 
         internal fun resetSharedForTests() {

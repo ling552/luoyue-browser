@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +72,7 @@ import com.seleneling.browser.data.Bookmark
 import com.seleneling.browser.data.HistoryEntry
 import com.seleneling.browser.data.Removed
 import com.seleneling.browser.ui.components.UndoBar
+import com.seleneling.browser.ui.components.LocalFaviconNetworkEnabled
 import com.seleneling.browser.data.SuggestionEngine
 import com.seleneling.browser.download.DownloadBridge
 import com.seleneling.browser.download.DownloadEnqueueDecision
@@ -294,6 +296,13 @@ fun BrowserScreen(
 
     val settingsStore = remember { SettingsStore.get(context) }
     val settings by settingsStore.state.collectAsState()
+    var sessionQuickEngine by remember(isIncognito) { mutableStateOf<com.seleneling.browser.settings.SearchEngine?>(null) }
+    val activeSearchEngine = sessionQuickEngine ?: settings.searchEngine
+    val activeSearchTemplate = when {
+        activeSearchEngine != com.seleneling.browser.settings.SearchEngine.CUSTOM -> activeSearchEngine.template
+        com.seleneling.browser.settings.CustomSearchTemplate.isValid(settings.customSearchTemplate) -> settings.customSearchTemplate.trim()
+        else -> com.seleneling.browser.settings.SearchEngine.FALLBACK.template
+    }
     val wallpaperStore = remember { WallpaperStore.get(context) }
     val wallpaper by wallpaperStore.current.collectAsState()
     val wallpaperImage by rememberWallpaperImage(wallpaper)
@@ -672,7 +681,7 @@ fun BrowserScreen(
                 )
             }
             contextBackdrop = laterCapture[0]?.invoke(v)
-            val engine = settingsStore.current.searchEngine
+            val engine = activeSearchEngine
             val model = com.seleneling.browser.contextmenu.ContextMenus.build(
                 page,
                 incognito = isIncognito,
@@ -1186,7 +1195,7 @@ fun BrowserScreen(
                 onPageStart = { url ->
                     // 0.3.22：标签内首次用户导航（已提交页面出发去往新地址）即清掉 openerId，
                     // 此后后退到头不再关掉本标签跳回来源标签。
-                    if (com.seleneling.browser.tab.TabBackPolicy.shouldClearOpener(t.openerId, t.hasCommittedPage, url, t.url)) {
+                    if (!t.isPopupWindow && com.seleneling.browser.tab.TabBackPolicy.shouldClearOpener(t.openerId, t.hasCommittedPage, url, t.url)) {
                         t.openerId = ""
                         persistTabs()
                     }
@@ -1314,7 +1323,9 @@ fun BrowserScreen(
                         // makeTab 可能带上自定义新标签页地址；窗口的地址由 transport 驱动加载，
                         // 必须清掉 pendingUrl，否则 ensureWebView 会先加载新标签页地址、与 transport 打架。
                         nt.pendingUrl = null
-                        nt.openerId = activeTab().id
+                        nt.openerId = t.id
+                        nt.isPopupWindow = true
+                        nt.popupOpenerId = t.id
                         // 0.3.23：新窗口继承打开者分组，插到组内最后一页之后。
                         if (nt.groupId != null) tabs.add(TabGroups.insertIndexForGroup(tabs, nt.groupId!!), nt) else tabs += nt
                         val newView = ensureWebView(nt)
@@ -1326,8 +1337,12 @@ fun BrowserScreen(
                     } else false
                 },
                 onCloseWindow = { closedView ->
-                    // 0.3.21：window.close()——关掉该窗口对应的标签（closeTab 声明在后，走延后绑定）。
-                    tabs.firstOrNull { it.webView === closedView }?.let { laterCloseTab[0]?.invoke(it) }
+                    // Closing an OAuth popup must bring its original page back to the foreground.
+                    tabs.firstOrNull { it.webView === closedView }?.let { popup ->
+                        val openerId = popup.popupOpenerId.takeIf { popup.isPopupWindow && it.isNotBlank() }
+                        laterCloseTab[0]?.invoke(popup)
+                        if (openerId != null) tabs.firstOrNull { it.id == openerId }?.let { laterSwitch[0]?.invoke(it) }
+                    }
                 },
                 onVisitedHistory = { url ->
                     t.navCover = t.navCover.onVisitedHistory(url)
@@ -1434,6 +1449,7 @@ fun BrowserScreen(
 
     /** 0.3.22：应用发起的用户导航（地址栏 / 书签 / 历史 / 搜索 / 快捷引擎）即清掉 openerId。 */
     fun clearOpenerOnUserNavigation(t: BrowserTab) {
+        if (t.isPopupWindow) return
         if (t.openerId.isNotBlank()) {
             t.openerId = ""
             persistTabs()
@@ -1458,7 +1474,7 @@ fun BrowserScreen(
 
     fun navigate(raw: String) {
         if (pendingRestore != null) skipRestore()
-        val target = AddressInput.resolve(raw, settingsStore.current.searchTemplate()) ?: return
+        val target = AddressInput.resolve(raw, activeSearchTemplate) ?: return
         val t = activeTab()
         // 0.3.2：地址栏直接打开脚本链接也走安装面板（loadUrl 不经过 shouldOverrideUrlLoading）
         val kind = com.seleneling.browser.script.ScriptLinks.classify(target)
@@ -1490,7 +1506,7 @@ fun BrowserScreen(
 
     /** 明确的搜索动作：始终按当前引擎模板编码关键词，不把输入当成网址打开。 */
     fun search(query: String) {
-        val url = com.seleneling.browser.navigation.AddressInput.search(query, settingsStore.current.searchTemplate()) ?: return
+        val url = com.seleneling.browser.navigation.AddressInput.search(query, activeSearchTemplate) ?: return
         navigate(url)
     }
 
@@ -1500,7 +1516,10 @@ fun BrowserScreen(
             current.webView?.visibility = android.view.View.INVISIBLE
             current.navCover = current.navCover.onLeaveTab()
             captureThumbnail(current)
-            current.webView?.let { TabSleepPolicy.sleep(it) }
+            val keepsOpenerAlive = com.seleneling.browser.tab.PopupOpenerPolicy.keepsOpenerAwake(
+                t.isPopupWindow, t.popupOpenerId, current.id,
+            )
+            if (!keepsOpenerAlive) current.webView?.let { TabSleepPolicy.sleep(it) }
             if (showFind) closeFind()
             savePrompt = null
             activeId = t.id
@@ -1668,11 +1687,11 @@ fun BrowserScreen(
     }
 
     fun useQuickEngine(engine: com.seleneling.browser.settings.SearchEngine, newTab: Boolean) {
-        // 快捷切换：点按与长按都换默认引擎（与在哪打开无关），新旧默认在存储列表里互换位置。
-        settingsStore.update { it.withQuickEngine(engine) }
+        // 灵动工具栏快速切换仅在本次窗口会话有效，不修改永久默认搜索引擎。
+        sessionQuickEngine = engine
         val pageUrl = if (!showHome && tab.hasPage) tab.url else null
-        val keyword = com.seleneling.browser.search.SearchKeyword.extract(pageUrl, customTemplate = settingsStore.current.customSearchTemplate)
-        val template = if (engine == com.seleneling.browser.settings.SearchEngine.CUSTOM) settingsStore.current.searchTemplate() else engine.template
+        val keyword = com.seleneling.browser.search.SearchKeyword.extract(pageUrl, customTemplate = settings.customSearchTemplate)
+        val template = engine.template
         val url = if (keyword.isNullOrBlank()) engine.homepageOf(settingsStore.current.customSearchTemplate)
             else com.seleneling.browser.navigation.AddressInput.search(keyword, template)
         if (url.isNullOrBlank()) return
@@ -2704,7 +2723,7 @@ fun BrowserScreen(
                     // 0.3.23：永远只渲染确定态 LinearProgressIndicator(progress = { barProgress })，
                     // 进度长时间不动也不切不定态（不定态分支已删）。
                     val barProgress = com.seleneling.browser.tab.NavCover.shownProgress(covering, progress, tab.navCover.visualReady)
-                    if (barProgress != null && webVisible && !tab.renderCrashed) {
+                    if (barProgress != null && webVisible && !tab.renderCrashed && !settings.dynamicToolbarActive) {
                         LinearProgressIndicator(
                             progress = { barProgress },
                             modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
@@ -2732,7 +2751,7 @@ fun BrowserScreen(
                             transparent = glassOn || hasWallpaper,
                             logoCornerPercent = settings.homeLogoCornerPercent,
                             favoriteCornerPercent = settings.homeFavoriteCornerPercent,
-                            onOpen = { navigate(it.url) }, contentPadding = homePadding,
+                            onOpen = { navigate(it.url) }, onSearch = { navigate(it) }, contentPadding = homePadding,
                             onLogoClick = { push(Route.Hub) },
                             onEdit = { bookmarkEditor = com.seleneling.browser.ui.home.BookmarkEditorRequest.edit(it) },
                             onCopyLink = { b ->
@@ -2755,7 +2774,7 @@ fun BrowserScreen(
                         Box(Modifier.fillMaxSize().padding(top = if (atTop) (chromeTop - statusBarDp).coerceAtLeast(0.dp) else 0.dp)) {
                             QuickHubScreen(
                                 onWallpaper = hasWallpaper,
-                                onBack = { pop() },
+                                    onBack = { pop() },
                                 contentPadding = if (atTop) PaddingValues(bottom = floatBottomDp + 8.dp) else PaddingValues(bottom = chromeBottom + 8.dp),
                                 onOpen = { entry ->
                                     when (entry) {
@@ -2810,7 +2829,7 @@ fun BrowserScreen(
                                 isHome = showHome && route == null,
                                 onScan = { openScanner() },
                                 chipLayout = com.seleneling.browser.search.QuickSwitch.layout(
-                                    settings.quickSwitchEngines, settings.searchEngine, chipSides,
+                                    settings.quickSwitchEngines, activeSearchEngine, chipSides,
                                 ),
                                 onEngineTap = { e -> useQuickEngine(e, newTab = false) },
                                 onEngineLongPress = { e -> useQuickEngine(e, newTab = true) },
@@ -2879,11 +2898,11 @@ fun BrowserScreen(
                 overlay = {
                     if (editing && chromeVisible) {
                         var suggestions by remember { mutableStateOf(emptyList<com.seleneling.browser.data.Suggestion>()) }
-                        LaunchedEffect(field.text, history, bookmarks, isIncognito, settings.onlineSuggestions, settings.searchEngine) {
+                        LaunchedEffect(field.text, history, bookmarks, isIncognito, settings.onlineSuggestions, activeSearchEngine) {
                             val q = field.text
                             val local = com.seleneling.browser.search.SearchSuggestions.local(q, history, bookmarks)
                             suggestions = local
-                            val engine = settings.searchEngine
+                            val engine = activeSearchEngine
                             if (!com.seleneling.browser.search.SearchSuggestions.canFetchOnline(q, engine, settings.onlineSuggestions, isIncognito)) return@LaunchedEffect
                             kotlinx.coroutines.delay(com.seleneling.browser.search.SearchSuggestions.DEBOUNCE_MS)
                             val online = kotlinx.coroutines.withTimeoutOrNull(com.seleneling.browser.search.SearchSuggestions.TIMEOUT_MS.toLong()) {
@@ -2907,12 +2926,12 @@ fun BrowserScreen(
                                     com.seleneling.browser.ui.chrome.DynamicToolbarEditing(
                                         field = field, isIncognito = isIncognito,
                                         onFieldChange = { field = it },
-                                        onGo = { AddressInput.submit(field.text, settingsStore.current.searchTemplate())?.let(::navigate) },
+                                        onGo = { AddressInput.submit(field.text, activeSearchTemplate)?.let(::navigate) },
                                         onCancel = { stopEditing() },
                                         cameraBand = islandReserve,
                                         style = settings.islandStyle,
                                         chipLayout = com.seleneling.browser.search.QuickSwitch.layout(
-                                            settings.quickSwitchEngines, settings.searchEngine, chipSides,
+                                            settings.quickSwitchEngines, activeSearchEngine, chipSides,
                                         ),
                                         onEngineTap = { e -> useQuickEngine(e, newTab = false) },
                                         onEngineLongPress = { e -> useQuickEngine(e, newTab = true) },
@@ -2924,7 +2943,7 @@ fun BrowserScreen(
                                     EditingCapsule(
                                         field = field, isIncognito = isIncognito,
                                         onFieldChange = { field = it },
-                                        onGo = { AddressInput.submit(field.text, settingsStore.current.searchTemplate())?.let(::navigate) },
+                                        onGo = { AddressInput.submit(field.text, activeSearchTemplate)?.let(::navigate) },
                                         onCancel = { stopEditing() },
                                     )
                                 }
@@ -3033,20 +3052,22 @@ fun BrowserScreen(
                                 onCancel = { wallpaperStore.discardPending(r.choice); pop() },
                                 onApply = { wallpaperStore.apply(r.choice); pop(); toast(context, "已应用壁纸「${r.choice.name}」") },
                             )
-                            Route.Bookmarks -> BookmarksPage(
-                                undoVisible = libraryUndo != null,
-                                items = bookmarks,
-                                onBack = { pop() },
-                                onOpen = { navigate(it) },
-                                onUpdate = { bookmarkRepo.update(it) },
-                                onDelete = { id -> bookmarkRepo.removeForUndo(id)?.let { libraryUndo = LibraryUndo.OfBookmark(it) } },
-                                folders = bookmarkFolders,
-                                onCreateFolder = { name, parentId -> bookmarkRepo.createFolder(name, parentId) },
-                                onRenameFolder = { id, name -> bookmarkRepo.renameFolder(id, name) },
-                                onMoveFolder = { id, parentId -> bookmarkRepo.moveFolder(id, parentId) },
-                                onMoveBookmark = { id, folderId -> bookmarkRepo.moveBookmark(id, folderId) },
-                                onDeleteFolder = { id -> bookmarkRepo.deleteFolder(id) },
-                            )
+                            Route.Bookmarks -> CompositionLocalProvider(LocalFaviconNetworkEnabled provides !isIncognito) {
+                                BookmarksPage(
+                                    undoVisible = libraryUndo != null,
+                                    items = bookmarks,
+                                    onBack = { pop() },
+                                    onOpen = { navigate(it) },
+                                    onUpdate = { bookmarkRepo.update(it) },
+                                    onDelete = { id -> bookmarkRepo.removeForUndo(id)?.let { libraryUndo = LibraryUndo.OfBookmark(it) } },
+                                    folders = bookmarkFolders,
+                                    onCreateFolder = { name, parentId -> bookmarkRepo.createFolder(name, parentId) },
+                                    onRenameFolder = { id, name -> bookmarkRepo.renameFolder(id, name) },
+                                    onMoveFolder = { id, parentId -> bookmarkRepo.moveFolder(id, parentId) },
+                                    onMoveBookmark = { id, folderId -> bookmarkRepo.moveBookmark(id, folderId) },
+                                    onDeleteFolder = { id -> bookmarkRepo.deleteFolder(id) },
+                                )
+                            }
                             Route.History -> HistoryPage(
                                 undoVisible = libraryUndo != null,
                                 items = history,

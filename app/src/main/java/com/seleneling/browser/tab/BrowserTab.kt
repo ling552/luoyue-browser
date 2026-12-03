@@ -66,6 +66,9 @@ class BrowserTab(
     var navCover by mutableStateOf(NavCover())
     /** 从哪个标签点链接打开的；来源已关闭则为空。 */
     var openerId by mutableStateOf(openerId)
+    /** Popup windows retain their JavaScript opener until the popup is closed. */
+    var isPopupWindow by mutableStateOf(false)
+    var popupOpenerId by mutableStateOf("")
     /**
      * 0.3.22：从主页发起导航后，新页在 WebView 前进后退栈中的下标（即当前会话的起点）。
      * 后退不得越过该下标回到主页前的旧页；-1 表示没有待封存的旧会话。

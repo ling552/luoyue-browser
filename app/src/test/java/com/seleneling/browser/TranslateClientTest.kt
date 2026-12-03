@@ -128,6 +128,17 @@ class TranslateClientTest {
         TranslateHttpResponse(200, myMemoryResponse("译：$q"))
     }
 
+    @Test
+    fun interruptedRetrySleepReturnsCancellationFailure() {
+        val transport = FakeTransport { _, _, _ -> TranslateHttpResponse(500, "temporary") }
+        val client = TranslateClient(transport, sleeper = { throw InterruptedException("cancelled") })
+        val result = client.translateWithAi(listOf("Hello"), claudeProvider(), "sk-test", TranslateTargetLang.ZH_CN)
+        assertTrue(result is TranslateResult.Failure)
+        assertTrue((result as TranslateResult.Failure).message.contains("取消"))
+        assertEquals(1, transport.calls.size)
+        assertTrue(Thread.interrupted())
+    }
+
     // ---------- Google 多 q ----------
 
     @Test

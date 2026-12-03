@@ -74,7 +74,7 @@ class Search038Test {
         assertEquals(0, lay.remaining)
         assertEquals(listOf("谷歌", "必应", "搜狗"), lay.left.map { it.label })
         assertEquals(listOf("DuckDuckGo", "360"), lay.right.map { it.label })
-        // 当前引擎不显示，条带里没有高亮芯片；空位按目录顺序补了 360
+        // 当前引擎不显示，条带里没有高亮芯片；空位按目录顺序补齐
         assertFalse(lay.left.any { it.isCurrent } || lay.right.any { it.isCurrent })
         assertFalse(lay.fitted.contains(SearchEngine.BAIDU))
         assertTrue(lay.fitted.contains(SearchEngine.SO360))
@@ -126,7 +126,7 @@ class Search038Test {
         assertFalse(lay.fitted.contains(SearchEngine.BING))
         assertFalse(lay.left.any { it.isCurrent } || lay.right.any { it.isCurrent })
         assertEquals(
-            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK),
+            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK, SearchEngine.YANDEX),
             lay.fitted,
         )
         assertEquals(5, lay.used)
@@ -142,7 +142,7 @@ class Search038Test {
         assertEquals(0, narrow.remaining)
         // displayList 本身：补进来的是显示，不是存储
         assertEquals(
-            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK),
+            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK, SearchEngine.YANDEX),
             QuickSwitch.displayList(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING),
         )
     }
@@ -162,13 +162,13 @@ class Search038Test {
         assertFalse(ed.layout.fitted.contains(SearchEngine.BAIDU))
         assertTrue(ed.layout.fitted.contains(SearchEngine.SO360))
         assertEquals(6, ed.layout.used)
-        // 已用格子仍按存表算：百度占 1 格，补进来的 360 不占
-        assertEquals(6, ed.used)
-        assertEquals(0, ed.remaining)
+        // 默认引擎百度不占格；预览自动补进来的 360 不算作已选
+        assertEquals(5, ed.used)
+        assertEquals(1, ed.remaining)
         // 存表只有 2 个引擎时：预览补到 5 格，已用仍是存表的 2 格
         val small = QuickSwitch.editor(listOf(SearchEngine.BING, SearchEngine.GOOGLE), SearchEngine.BING)
-        assertEquals(2, small.used)
-        assertEquals(4, small.remaining)
+        assertEquals(1, small.used)
+        assertEquals(5, small.remaining)
         assertEquals(5, small.layout.used)
         assertFalse(small.layout.fitted.contains(SearchEngine.BING))
     }
@@ -191,22 +191,23 @@ class Search038Test {
 
     @Test fun fullListDisablesNonFittingWithShortfallReason() {
         val ed = QuickSwitch.editor(QuickSwitch.FACTORY, SearchEngine.BAIDU)
-        assertEquals(6, ed.used)
+        assertEquals(5, ed.used)
         val quark = ed.options.first { it.engine == SearchEngine.QUARK }
         assertFalse(quark.selected)
-        assertFalse(quark.enabled)
-        assertEquals("还差 1 格", quark.detail)
+        assertTrue(quark.enabled)
+        assertEquals("1 格", quark.detail)
         val ddgUnselected = QuickSwitch.editor(listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.SOGOU), SearchEngine.BAIDU)
-        // 已用 4，还剩 2，但要看两侧连续空位
+        // 默认百度不占格；其余已选项仍按两侧连续空位核算
         val ddg = ddgUnselected.options.first { it.engine == SearchEngine.DUCKDUCKGO }
         // 左 3 已满（百度谷歌必应），右已用 1（搜狗）剩 2，DuckDuckGo 可以放右侧
         assertTrue(ddg.enabled)
         val so360 = ed.options.first { it.engine == SearchEngine.SO360 }
-        assertFalse(so360.enabled)
-        assertEquals("还差 1 格", so360.detail)
+        assertTrue(so360.enabled)
+        assertEquals("1 格", so360.detail)
         val def = ed.options.first { it.isDefault }
         assertEquals(SearchEngine.BAIDU, def.engine)
         assertFalse(def.enabled)
+        assertEquals(0, def.cost)
         assertTrue(def.detail.contains("当前默认"))
     }
 
@@ -215,7 +216,7 @@ class Search038Test {
         assertEquals(QuickSwitch.FACTORY, same)
         val promoted = QuickSwitch.promoteDefault(QuickSwitch.FACTORY, SearchEngine.YAHOO)
         assertEquals(SearchEngine.YAHOO, promoted.first())
-        assertTrue(promoted.sumOf { QuickSwitch.slotCost(it) } <= 6)
+        assertTrue(promoted.filter { it != SearchEngine.YAHOO }.sumOf { QuickSwitch.slotCost(it) } <= 6)
         // Yahoo 占 2 格置顶后，末尾放不下的被去掉
         assertFalse(promoted.contains(SearchEngine.SOGOU) && promoted.contains(SearchEngine.DUCKDUCKGO) && promoted.contains(SearchEngine.BING) && promoted.contains(SearchEngine.GOOGLE) && promoted.contains(SearchEngine.BAIDU))
         assertEquals(SearchEngine.YAHOO, BrowserSettings().withDefaultEngine(SearchEngine.YAHOO).searchEngine)
@@ -226,7 +227,7 @@ class Search038Test {
         val migrated = QuickSwitch.migrate(stored = null, defaultEngine = SearchEngine.BING)
         assertEquals(SearchEngine.BING, migrated.first())
         assertTrue(migrated.contains(SearchEngine.BAIDU))
-        assertTrue(migrated.sumOf { QuickSwitch.slotCost(it) } <= 6)
+        assertTrue(migrated.filter { it != SearchEngine.BING }.sumOf { QuickSwitch.slotCost(it) } <= 6)
         val parsed = QuickSwitch.migrate("GOOGLE,SOGOU,UNKNOWN", SearchEngine.GOOGLE)
         assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.SOGOU), parsed)
     }
@@ -366,13 +367,13 @@ class Search038Test {
         val ed = QuickSwitch.editor(QuickSwitch.FACTORY, SearchEngine.BAIDU, sides)
         assertEquals(4, ed.total)
         assertEquals(lay.used, ed.used)
-        // 存表仍含当前引擎百度（占格），条带不显示它，两者拟合列表不再相同
+        // 存表含零格的默认百度；编辑器容量只按其它所选引擎计算
         assertEquals(listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.SOGOU), ed.selected)
         assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO), lay.fitted)
         val ddg = ed.options.first { it.engine == SearchEngine.DUCKDUCKGO }
         assertFalse(ddg.selected)
         assertFalse(ddg.enabled)
-        assertEquals("还差 2 格", ddg.detail)
+        assertEquals("2 格", ddg.detail)
     }
 
     @Test fun serializeUsesPassedDefaultEngine() {
@@ -383,23 +384,23 @@ class Search038Test {
 
     @Test fun factoryFillOrderPutsDefaultFirstThenGoogleBingDdgSogouBaidu() {
         assertEquals(
-            listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU),
+            listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.SO360),
             QuickSwitch.defaultListFor(SearchEngine.BAIDU),
         )
         assertEquals(
-            listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU),
+            listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU, SearchEngine.SO360),
             QuickSwitch.defaultListFor(SearchEngine.BING),
         )
         assertEquals(
-            listOf(SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU),
+            listOf(SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU, SearchEngine.SO360),
             QuickSwitch.defaultListFor(SearchEngine.GOOGLE),
         )
         val sides = QuickSwitch.sideSlots(400f, 200f, 80f) // 2+2
         val reduced = QuickSwitch.defaultListFor(SearchEngine.BING, sides)
         assertEquals(SearchEngine.BING, reduced.first())
-        assertTrue(reduced.sumOf { QuickSwitch.slotCost(it) } <= sides.total)
-        assertEquals(listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO), reduced)
-        assertFalse(reduced.contains(SearchEngine.SOGOU))
+        assertTrue(reduced.filter { it != SearchEngine.BING }.sumOf { QuickSwitch.slotCost(it) } <= sides.total)
+        assertEquals(listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU), reduced)
+        assertTrue(reduced.contains(SearchEngine.SOGOU))
         assertFalse(reduced.contains(SearchEngine.BAIDU))
     }
 
@@ -459,11 +460,11 @@ class Search038Test {
         assertEquals(SearchEngine.FALLBACK, BrowserSettings().searchEngine)
         assertEquals(SearchEngine.FALLBACK, BrowserSettings().quickSwitchEngines.first())
         assertEquals(
-            listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU),
+            listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU, SearchEngine.SO360),
             BrowserSettings().quickSwitchEngines,
         )
         assertEquals(
-            listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU),
+            listOf(SearchEngine.BING, SearchEngine.GOOGLE, SearchEngine.DUCKDUCKGO, SearchEngine.SOGOU, SearchEngine.BAIDU, SearchEngine.SO360),
             QuickSwitch.defaultListFor(SearchEngine.FALLBACK),
         )
         assertEquals(SearchEngine.FALLBACK.template, AddressInput.DEFAULT_SEARCH_TEMPLATE)

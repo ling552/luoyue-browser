@@ -251,7 +251,12 @@ class TranslateClient(
                     last = outcome
                     if (outcome.quota || outcome.noRetry) return outcome
                     if (attempt < MAX_ATTEMPTS - 1) {
-                        sleeper(delayMs)
+                        try {
+                            sleeper(delayMs)
+                        } catch (interrupted: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return FetchOutcome.Fatal("翻译已取消")
+                        }
                         delayMs *= 2
                     }
                 }

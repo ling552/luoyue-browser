@@ -29,8 +29,10 @@ class FaviconRepositoryTest {
         positiveTtl: Long = 10_000L,
         negativeTtl: Long = 1_000L,
         maxDownloadBytes: Int = 64,
+        pinnedDir: File? = null,
     ) = FaviconRepository(
         cacheDir = dir,
+        pinnedCacheDir = pinnedDir,
         transport = transport,
         clock = clock,
         imageInspector = { bytes -> if (bytes.contentEquals(image)) FaviconImageInfo(32, 32) else null },
@@ -99,6 +101,31 @@ class FaviconRepositoryTest {
             assertEquals(4, transport.requests.size)
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test fun permanentBookmarkIconSurvivesTtlAndRepositoryRecreation() = runBlocking {
+        val cacheDir = tempDir()
+        val pinnedDir = tempDir()
+        try {
+            var now = 1_000L
+            val online = FakeTransport { url, _ ->
+                when (url) {
+                    "https://site.test/" -> FaviconTransportResponse(200, html.toByteArray())
+                    "https://site.test/icon.png" -> FaviconTransportResponse(200, image)
+                    else -> FaviconTransportResponse(404)
+                }
+            }
+            assertArrayEquals(image, repo(cacheDir, online, clock = { now }, positiveTtl = 10L, pinnedDir = pinnedDir)
+                .load(page, permanent = true))
+            now = 10_000L
+            val offline = FakeTransport { _, _ -> FaviconTransportResponse(500) }
+            assertArrayEquals(image, repo(cacheDir, offline, clock = { now }, positiveTtl = 10L, pinnedDir = pinnedDir)
+                .load(page, permanent = true))
+            assertTrue("pinned bookmark icon should be read from persistent storage", offline.requests.isEmpty())
+        } finally {
+            cacheDir.deleteRecursively()
+            pinnedDir.deleteRecursively()
         }
     }
 
