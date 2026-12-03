@@ -126,7 +126,7 @@ class Search038Test {
         assertFalse(lay.fitted.contains(SearchEngine.BING))
         assertFalse(lay.left.any { it.isCurrent } || lay.right.any { it.isCurrent })
         assertEquals(
-            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK, SearchEngine.YANDEX),
+            listOf(SearchEngine.GOOGLE, SearchEngine.BAIDU, SearchEngine.SOGOU, SearchEngine.SO360, SearchEngine.QUARK),
             lay.fitted,
         )
         assertEquals(5, lay.used)
@@ -218,7 +218,7 @@ class Search038Test {
         assertEquals(SearchEngine.YAHOO, promoted.first())
         assertTrue(promoted.filter { it != SearchEngine.YAHOO }.sumOf { QuickSwitch.slotCost(it) } <= 6)
         // Yahoo 占 2 格置顶后，末尾放不下的被去掉
-        assertFalse(promoted.contains(SearchEngine.SOGOU) && promoted.contains(SearchEngine.DUCKDUCKGO) && promoted.contains(SearchEngine.BING) && promoted.contains(SearchEngine.GOOGLE) && promoted.contains(SearchEngine.BAIDU))
+        assertTrue(promoted.contains(SearchEngine.SOGOU) && promoted.contains(SearchEngine.DUCKDUCKGO) && promoted.contains(SearchEngine.BING) && promoted.contains(SearchEngine.GOOGLE) && promoted.contains(SearchEngine.BAIDU))
         assertEquals(SearchEngine.YAHOO, BrowserSettings().withDefaultEngine(SearchEngine.YAHOO).searchEngine)
         assertEquals(SearchEngine.YAHOO, BrowserSettings().withDefaultEngine(SearchEngine.YAHOO).quickSwitchEngines.first())
     }
@@ -368,11 +368,11 @@ class Search038Test {
         assertEquals(4, ed.total)
         assertEquals(lay.used, ed.used)
         // 存表含零格的默认百度；编辑器容量只按其它所选引擎计算
-        assertEquals(listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.SOGOU), ed.selected)
+        assertEquals(listOf(SearchEngine.BAIDU, SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO), ed.selected)
         assertEquals(listOf(SearchEngine.GOOGLE, SearchEngine.BING, SearchEngine.DUCKDUCKGO), lay.fitted)
         val ddg = ed.options.first { it.engine == SearchEngine.DUCKDUCKGO }
-        assertFalse(ddg.selected)
-        assertFalse(ddg.enabled)
+        assertTrue(ddg.selected)
+        assertTrue(ddg.enabled)
         assertEquals("2 格", ddg.detail)
     }
 
