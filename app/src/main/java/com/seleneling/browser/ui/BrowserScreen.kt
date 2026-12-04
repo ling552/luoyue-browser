@@ -3162,6 +3162,8 @@ fun BrowserScreen(
                     onChangeMyMemoryEmail = { email ->
                         translateStore.setMyMemoryEmail(email)
                     },
+                    onChangeConcurrency = { value -> translateStore.setConcurrency(value) },
+                    onChangeFallbackEngines = { ids -> translateStore.setFallbackEngines(ids) },
                     memoryStats = remember(translateMemoryGen) { translateMemory.stats() },
                     onClearMemory = {
                         translateMemory.clearAll()

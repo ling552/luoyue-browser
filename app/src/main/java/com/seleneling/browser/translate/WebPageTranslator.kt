@@ -218,7 +218,9 @@ class WebPageTranslator(
                 }
                 val missTexts = missIndices.map { texts[it] }
                 val key = cfg.activeAiProvider()?.let { keyProvider(it.id) }
-                val res = client.translateBatch(missTexts, cfg, key, sourceLangHint = langHint)
+                val res = client.translateBatch(
+                    missTexts, cfg, key, sourceLangHint = langHint, keyProvider = keyProvider,
+                )
                 if (gen != generation.get() || !active) return@execute
                 when (res) {
                     is TranslateResult.Success -> {
