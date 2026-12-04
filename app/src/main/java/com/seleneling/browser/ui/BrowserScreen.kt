@@ -522,12 +522,11 @@ fun BrowserScreen(
         val stillCurrent = tabs.any { it.webView === request.webView } &&
             activeTab().webView === request.webView &&
             WebPermissionPolicy.matchesCurrentOrigin(request.origin, request.webView.url)
-        val packageManager = context.packageManager
         val granted = if (request.geolocationCallback != null) {
-            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == packageManager.PERMISSION_GRANTED ||
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         } else {
             request.androidPermissions.all { permission ->
-                androidx.core.content.ContextCompat.checkSelfPermission(context, permission) == packageManager.PERMISSION_GRANTED
+                androidx.core.content.ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
             }
         }
         val webRtcStillAllowed = request.mediaRequest == null || !settingsStore.current.blockWebRtc
