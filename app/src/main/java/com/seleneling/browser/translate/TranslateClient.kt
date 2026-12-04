@@ -145,6 +145,7 @@ class TranslateClient(
         config: TranslateConfig,
         apiKey: String?,
         sourceLangHint: String = "en",
+        keyProvider: (String) -> String? = { null },
     ): TranslateResult {
         if (texts.isEmpty()) return TranslateResult.Success(emptyList())
         val engineId = config.activeEngineId
@@ -172,34 +173,77 @@ class TranslateClient(
             return TranslateResult.Success(results.map { it.orEmpty() })
         }
 
-        val fetched = when (val free = config.activeFreeEngine()) {
-            FreeTranslateEngine.GOOGLE -> translateGoogleFree(missingTexts, target)
-            FreeTranslateEngine.MYMEMORY -> translateMyMemory(missingTexts, target, sourceLangHint, config.myMemoryEmail)
-            null -> {
-                val provider = config.activeAiProvider()
-                    ?: return TranslateResult.Failure("未找到所选翻译引擎，请在设置中重新选择")
-                val key = apiKey?.trim().orEmpty()
-                if (key.isEmpty()) return TranslateResult.Failure("请先在「网页翻译」设置中填写 ${provider.name} 的 API Key")
-                translateWithAi(missingTexts, provider, key, target)
-            }
-        }
-
-        return when (fetched) {
-            is TranslateResult.Failure -> fetched
-            is TranslateResult.Success -> {
-                synchronized(cacheLock) {
-                    missingIdx.forEachIndexed { pos, origIdx ->
-                        val translated = fetched.translations.getOrElse(pos) { missingTexts[pos] }
-                        results[origIdx] = translated
-                        // 失败项以空串占位，不进缓存（否则下次直接命中空串，永不再试）。
-                        if (translated.isNotBlank()) {
-                            cache[cacheKey(engineId, target, missingTexts[pos])] = translated
-                        }
+        fun cacheAndReturn(translations: List<String>): TranslateResult {
+            synchronized(cacheLock) {
+                missingIdx.forEachIndexed { pos, origIdx ->
+                    val translated = translations.getOrElse(pos) { missingTexts[pos] }
+                    results[origIdx] = translated
+                    // 失败项以空串占位，不进缓存（否则下次直接命中空串，永不再试）。
+                    if (translated.isNotBlank()) {
+                        cache[cacheKey(engineId, target, missingTexts[pos])] = translated
                     }
                 }
-                TranslateResult.Success(results.map { it.orEmpty() })
+            }
+            return TranslateResult.Success(results.map { it.orEmpty() })
+        }
+
+        // 0.3.27：用户配置的备用引擎只在主引擎整批失败后按顺序尝试；
+        // 免费引擎始终可用，AI 供应商必须有用户已保存的 Key，绝不自动调用未配置服务。
+        val candidates = buildList {
+            add(engineId)
+            addAll(config.fallbackEngineIds)
+        }.distinct()
+        var lastFailure: TranslateResult.Failure? = null
+        for (candidate in candidates) {
+            if (Thread.currentThread().isInterrupted) return TranslateResult.Failure("翻译已取消")
+            val free = FreeTranslateEngine.byId(candidate)
+            val provider = if (free == null) config.providers.firstOrNull { it.id == candidate } else null
+            val key = if (candidate == engineId) apiKey else keyProvider(candidate)
+            if (free == null && provider == null) {
+                if (candidate == engineId) lastFailure = TranslateResult.Failure("未找到所选翻译引擎，请在设置中重新选择")
+                continue
+            }
+            if (free == null && key.isNullOrBlank()) {
+                // 未配置 Key 的 AI 不发起请求；主引擎缺 Key 时仍返回原来的明确提示。
+                if (candidate == engineId) {
+                    lastFailure = TranslateResult.Failure("请先在「网页翻译」设置中填写 ${provider!!.name} 的 API Key")
+                }
+                continue
+            }
+            val fetched = translateWithEngine(missingTexts, config, candidate, key, sourceLangHint)
+            when (fetched) {
+                is TranslateResult.Success -> return cacheAndReturn(fetched.translations)
+                is TranslateResult.Failure -> {
+                    lastFailure = fetched
+                    // Cancelled 不是供应商失败，不能继续回退到下一家。
+                    if (fetched.message.contains("取消") || Thread.currentThread().isInterrupted) return fetched
+                }
             }
         }
+        return lastFailure ?: TranslateResult.Failure("未找到所选翻译引擎，请在设置中重新选择")
+    }
+
+    private fun translateWithEngine(
+        texts: List<String>,
+        config: TranslateConfig,
+        engineId: String,
+        apiKey: String?,
+        sourceLangHint: String,
+    ): TranslateResult {
+        FreeTranslateEngine.byId(engineId)?.let { free ->
+            return when (free) {
+                FreeTranslateEngine.GOOGLE -> translateGoogleFree(texts, config.targetLang)
+                FreeTranslateEngine.MYMEMORY -> translateMyMemory(
+                    texts, config.targetLang, sourceLangHint, config.myMemoryEmail,
+                    concurrency = config.effectiveConcurrency(),
+                )
+            }
+        }
+        val provider = config.providers.firstOrNull { it.id == engineId }
+            ?: return TranslateResult.Failure("未找到所选翻译引擎，请在设置中重新选择")
+        val key = apiKey?.trim().orEmpty()
+        if (key.isEmpty()) return TranslateResult.Failure("请先在「网页翻译」设置中填写 ${provider.name} 的 API Key")
+        return translateWithAi(texts, provider, key, config.targetLang, config.effectiveConcurrency())
     }
 
     fun testConnection(provider: AiProviderConfig, apiKey: String): ConnectionTestResult {
@@ -406,11 +450,12 @@ class TranslateClient(
         target: TranslateTargetLang,
         sourceLangHint: String,
         deEmail: String? = null,
+        concurrency: Int = MYMEMORY_CONCURRENCY,
     ): TranslateResult {
         val engineId = FreeTranslateEngine.MYMEMORY.id
         if (isCircuitOpen(engineId)) return TranslateResult.Failure(circuitMessage(engineId))
         val src = normalizeMyMemorySource(sourceLangHint, target)
-        val pool = Executors.newFixedThreadPool(MYMEMORY_CONCURRENCY)
+        val pool = Executors.newFixedThreadPool(concurrency.coerceIn(1, TranslateLimits.MAX_CONCURRENCY))
         val outcomes: List<AttemptResult> = try {
             val futures = texts.map { text ->
                 pool.submit<AttemptResult> { translateMyMemorySingle(text, src, target, deEmail) }
@@ -481,6 +526,7 @@ class TranslateClient(
         provider: AiProviderConfig,
         apiKey: String,
         target: TranslateTargetLang,
+        concurrency: Int = 1,
     ): TranslateResult {
         val valid = TranslateUrlPolicy.validate(provider.baseUrl)
         if (valid is UrlValidation.Invalid) return TranslateResult.Failure(valid.reason)
@@ -496,17 +542,50 @@ class TranslateClient(
             }
             TranslateProtocol.ANTHROPIC -> {
                 // Anthropic：按字符数拆批 + max_tokens 随批量动态放宽，避免大批量被截断。
-                val merged = mutableListOf<String>()
-                for (chunk in chunkByChars(texts, MAX_AI_CHUNK_CHARS)) {
-                    val userPayload = JSONArray(chunk).toString()
-                    val res = callAnthropic(
-                        baseUrl, provider.name, provider.model, apiKey, systemPrompt, userPayload, chunk.size,
-                        maxTokens = anthropicMaxTokens(chunk),
-                    )
-                    if (res is TranslateResult.Failure) return res
-                    merged += (res as TranslateResult.Success).translations
+                val chunks = chunkByChars(texts, MAX_AI_CHUNK_CHARS)
+                val workers = concurrency.coerceIn(1, TranslateLimits.MAX_CONCURRENCY)
+                if (chunks.size <= 1 || workers <= 1) {
+                    val merged = mutableListOf<String>()
+                    for (chunk in chunks) {
+                        val userPayload = JSONArray(chunk).toString()
+                        val res = callAnthropic(
+                            baseUrl, provider.name, provider.model, apiKey, systemPrompt, userPayload, chunk.size,
+                            maxTokens = anthropicMaxTokens(chunk),
+                        )
+                        if (res is TranslateResult.Failure) return res
+                        merged += (res as TranslateResult.Success).translations
+                    }
+                    TranslateResult.Success(merged)
+                } else {
+                    val pool = Executors.newFixedThreadPool(minOf(workers, chunks.size))
+                    try {
+                        val futures = chunks.map { chunk ->
+                            val userPayload = JSONArray(chunk).toString()
+                            pool.submit<TranslateResult> {
+                                callAnthropic(
+                                    baseUrl, provider.name, provider.model, apiKey, systemPrompt,
+                                    userPayload, chunk.size, maxTokens = anthropicMaxTokens(chunk),
+                                )
+                            }
+                        }
+                        val merged = mutableListOf<String>()
+                        for (future in futures) {
+                            val res = try {
+                                future.get()
+                            } catch (interrupted: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                return TranslateResult.Failure("翻译已取消")
+                            } catch (e: Exception) {
+                                TranslateResult.Failure("${provider.name} 翻译请求失败")
+                            }
+                            if (res is TranslateResult.Failure) return res
+                            merged += (res as TranslateResult.Success).translations
+                        }
+                        TranslateResult.Success(merged)
+                    } finally {
+                        pool.shutdownNow()
+                    }
                 }
-                TranslateResult.Success(merged)
             }
             TranslateProtocol.GEMINI -> {
                 val userPayload = JSONArray(texts).toString()
