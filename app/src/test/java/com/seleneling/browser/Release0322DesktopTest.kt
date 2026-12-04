@@ -68,6 +68,16 @@ class Release0322DesktopTest {
         assertTrue(id.userAgent.contains("Chrome/131.0.0.0"))
     }
 
+    @Test fun alwaysDesktopPolicyResolvesDesktopUaAndViewport() {
+        val id = IdentityResolver.resolve(
+            "example.com",
+            IdentitySettings(desktopModeAlwaysForHost = true),
+        )
+        assertEquals(UserAgentPresetId.CHROME_DESKTOP, id.presetId)
+        assertTrue(id.useDesktopViewport)
+        assertTrue(id.userAgent!!.contains("Windows NT 10.0"))
+    }
+
     @Test fun normalModeKeepsSystemUaAndNoDesktopViewport() {
         val id = IdentityResolver.resolve("example.com", IdentitySettings())
         assertNull(id.userAgent)
@@ -176,6 +186,8 @@ class Release0322DesktopTest {
         assertEquals(identity.userAgent, view.settings.userAgentString)
         assertTrue(view.settings.useWideViewPort)
         assertTrue(view.settings.loadWithOverviewMode)
+        assertTrue("页面缩放必须开启", view.settings.supportZoom())
+        assertTrue("内置缩放控件必须开启（双指/±入口的基础）", view.settings.builtInZoomControls)
         assertTrue(binder.isBound(view))
         assertEquals(1, host.binds.size)
     }
