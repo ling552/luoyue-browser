@@ -409,6 +409,8 @@ fun BrowserScreen(
     val tabStateMemory = remember { com.seleneling.browser.tab.TabStateMemory() }
     var bookmarkEditor by remember { mutableStateOf<com.seleneling.browser.ui.home.BookmarkEditorRequest?>(null) }
     var externalPrompt by remember { mutableStateOf<com.seleneling.browser.nav.ExternalAppLinks.Decision.ConfirmLaunch?>(null) }
+    var pendingSiteAccess by remember { mutableStateOf<PendingSitePermission?>(null) }
+    val pendingRuntimeAccess = remember { arrayOfNulls<PendingSitePermission>(1) }
     fun captureWebState(target: BrowserTab) {
         val view = target.webView ?: return
         val bytes = com.seleneling.browser.tab.TabStateCodec.capture(view) ?: return
@@ -492,6 +494,135 @@ fun BrowserScreen(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
     ) { isDefaultBrowser = com.seleneling.browser.system.DefaultBrowser.isDefault(context) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val filePickerCoordinatorRef = remember { arrayOfNulls<LatestRequestCoordinator<PendingFileChooser, Array<android.net.Uri>>>(1) }
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        filePickerCoordinatorRef[0]?.finish(webFileChooserResult(result.resultCode, result.data))
+    }
+    val fileChooserCoordinator = remember {
+        LatestRequestCoordinator<PendingFileChooser, Array<android.net.Uri>>(
+            cancel = { request -> request.completion.complete(null) },
+            launch = { request ->
+                val picker = createWebFilePickerIntent(request.params)
+                    ?: throw IllegalArgumentException("Unsupported WebView file chooser mode")
+                filePickerLauncher.launch(picker)
+            },
+            onResult = { request, uris ->
+                val stillSamePage = request.webView.url == request.pageUrl
+                request.completion.complete(uris?.takeIf { stillSamePage })
+            },
+        )
+    }
+    androidx.compose.runtime.SideEffect { filePickerCoordinatorRef[0] = fileChooserCoordinator }
+
+    val sitePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        val request = pendingRuntimeAccess[0] ?: return@rememberLauncherForActivityResult
+        pendingRuntimeAccess[0] = null
+        val stillCurrent = tabs.any { it.webView === request.webView } &&
+            activeTab().webView === request.webView &&
+            WebPermissionPolicy.matchesCurrentOrigin(request.origin, request.webView.url)
+        val packageManager = context.packageManager
+        val granted = if (request.geolocationCallback != null) {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == packageManager.PERMISSION_GRANTED ||
+        } else {
+            request.androidPermissions.all { permission ->
+                androidx.core.content.ContextCompat.checkSelfPermission(context, permission) == packageManager.PERMISSION_GRANTED
+            }
+        }
+        val webRtcStillAllowed = request.mediaRequest == null || !settingsStore.current.blockWebRtc
+        request.finish(stillCurrent && granted && webRtcStillAllowed)
+    }
+
+    fun isCurrentSitePermission(request: PendingSitePermission): Boolean =
+        tabs.any { it.webView === request.webView } && activeTab().webView === request.webView &&
+            WebPermissionPolicy.matchesCurrentOrigin(request.origin, request.webView.url)
+
+    fun denySitePermission(request: PendingSitePermission) {
+        if (pendingSiteAccess === request) pendingSiteAccess = null
+        if (pendingRuntimeAccess[0] === request) pendingRuntimeAccess[0] = null
+        request.finish(false)
+    }
+
+    fun cancelPendingWebAccess(view: WebView? = null) {
+        fileChooserCoordinator.cancelWhere { view == null || it.webView === view }
+        pendingSiteAccess?.takeIf { view == null || it.webView === view }?.let(::denySitePermission)
+        pendingRuntimeAccess[0]?.takeIf { view == null || it.webView === view }?.let(::denySitePermission)
+    }
+
+    fun requestWebMediaPermission(view: WebView, request: android.webkit.PermissionRequest) {
+        val resources = WebPermissionPolicy.allowedMediaResources(request.resources?.toList())
+        val origin = WebPermissionPolicy.httpsOrigin(request.origin.toString())
+        if (resources == null || origin == null ||
+            !WebPermissionPolicy.matchesCurrentOrigin(origin, view.url) ||
+            tabs.none { it.webView === view } || activeTab().webView !== view ||
+            com.seleneling.browser.privacy.WebRtcShield.shouldDenyPermission(settingsStore.current.blockWebRtc, request.resources)
+        ) {
+            runCatching { request.deny() }
+            return
+        }
+        // Do not stack prompts; a second concurrent request is denied rather than implicitly grouped.
+        if (pendingRuntimeAccess[0] != null) {
+            runCatching { request.deny() }
+            return
+        }
+        pendingSiteAccess?.let(::denySitePermission)
+        val androidPermissions = buildSet {
+            if (WebPermissionPolicy.VIDEO_CAPTURE in resources) add(android.Manifest.permission.CAMERA)
+            if (WebPermissionPolicy.AUDIO_CAPTURE in resources) add(android.Manifest.permission.RECORD_AUDIO)
+        }
+        val accessNames = buildList {
+            if (WebPermissionPolicy.VIDEO_CAPTURE in resources) add("摄像头")
+            if (WebPermissionPolicy.AUDIO_CAPTURE in resources) add("麦克风")
+        }.joinToString("和")
+        pendingSiteAccess = PendingSitePermission(
+            webView = view,
+            origin = origin,
+            androidPermissions = androidPermissions,
+            description = "该网站请求访问$accessNames。允许后还需通过 Android 系统权限确认。",
+            mediaRequest = request,
+            mediaResources = resources,
+        )
+    }
+
+    fun requestWebGeolocation(view: WebView, originValue: String, callback: android.webkit.GeolocationPermissions.Callback) {
+        val origin = WebPermissionPolicy.httpsOrigin(originValue)
+        if (origin == null || !WebPermissionPolicy.matchesCurrentOrigin(origin, view.url) ||
+            tabs.none { it.webView === view } || activeTab().webView !== view
+        ) {
+            runCatching { callback.invoke(originValue, false, false) }
+            return
+        }
+        if (pendingRuntimeAccess[0] != null) {
+            runCatching { callback.invoke(originValue, false, false) }
+            return
+        }
+        pendingSiteAccess?.let(::denySitePermission)
+        pendingSiteAccess = PendingSitePermission(
+            webView = view,
+            origin = origin,
+            androidPermissions = setOf(android.Manifest.permission.ACCESS_COARSE_LOCATION),
+            description = "该网站请求获取设备位置。允许后还需通过 Android 系统权限确认。",
+            callbackOrigin = originValue,
+            geolocationCallback = callback,
+        )
+    }
+
+    fun approveSitePermission(request: PendingSitePermission) {
+        if (pendingSiteAccess !== request) return
+        pendingSiteAccess = null
+        if (pendingRuntimeAccess[0] != null || !isCurrentSitePermission(request)) {
+            denySitePermission(request)
+            return
+        }
+        pendingRuntimeAccess[0] = request
+        try {
+            sitePermissionLauncher.launch(request.androidPermissions.toTypedArray())
+        } catch (_: Exception) {
+            pendingRuntimeAccess[0] = null
+            request.finish(false)
+        }
+    }
     val persistOnStop = remember { arrayOfNulls<() -> Unit>(1) }
     androidx.compose.runtime.LaunchedEffect(loginCapture, captureGen) {
         val cap = loginCapture ?: return@LaunchedEffect
@@ -508,9 +639,13 @@ fun BrowserScreen(
                 persistOnStop[0]?.invoke()
                 savePrompt = null
             }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) cancelPendingWebAccess()
         }
         lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        onDispose {
+            cancelPendingWebAccess()
+            lifecycleOwner.lifecycle.removeObserver(obs)
+        }
     }
     var pillFlash by remember { mutableStateOf<String?>(null) }
     /** 0.3.2：正在处理的脚本链接（「安装脚本？」面板）。 */
@@ -1178,6 +1313,20 @@ fun BrowserScreen(
             cb = WebCallbacks(
                 onBlocked = { hosts -> t.blockedHosts = hosts },
                 onAdblockHit = { t.adblockBlockedCount += 1 },
+                onFileChooserRequest = { view, callback, params ->
+                    if (t.id != activeId || t.webView !== view || view.url.isNullOrBlank()) {
+                        callback.onReceiveValue(null)
+                    } else {
+                        fileChooserCoordinator.submit(PendingFileChooser(view, params, view.url.orEmpty(), callback))
+                    }
+                },
+                onWebPermissionRequest = { view, request -> requestWebMediaPermission(view, request) },
+                onWebPermissionRequestCanceled = { view, request ->
+                    pendingSiteAccess?.takeIf { it.webView === view && it.mediaRequest === request }?.let(::denySitePermission)
+                    pendingRuntimeAccess[0]?.takeIf { it.webView === view && it.mediaRequest === request }?.let(::denySitePermission)
+                },
+                onGeolocationPermissionsRequest = { view, origin, callback -> requestWebGeolocation(view, origin, callback) },
+                onCancelWebAccess = { view -> cancelPendingWebAccess(view) },
                 onProgress = {
                     t.progress = it
                     if (it >= 0.99f) t.navCover = t.navCover.onProgress(it, t.webView?.url, android.os.SystemClock.uptimeMillis())
@@ -1513,6 +1662,7 @@ fun BrowserScreen(
     fun switchTo(t: BrowserTab) {
         val current = activeTab()
         if (current.id != t.id) {
+            current.webView?.let(::cancelPendingWebAccess)
             current.webView?.visibility = android.view.View.INVISIBLE
             current.navCover = current.navCover.onLeaveTab()
             captureThumbnail(current)
@@ -1605,6 +1755,7 @@ fun BrowserScreen(
     }
 
     fun closeTab(t: BrowserTab) {
+        t.webView?.let(::cancelPendingWebAccess)
         cancelPendingTabStateSave(t.id)
         captureWebState(t)
         loginCapture?.drop(t.id)
@@ -3620,6 +3771,25 @@ fun BrowserScreen(
                         contextBackdrop = null
                     },
                     playbackRate = 1.0,
+                )
+            }
+            pendingSiteAccess?.let { access ->
+                AlertDialog(
+                    onDismissRequest = { denySitePermission(access) },
+                    title = { Text("允许网站访问？") },
+                    text = {
+                        Column {
+                            Text(access.origin, color = com.seleneling.browser.ui.theme.LyText)
+                            Spacer(Modifier.height(8.dp))
+                            Text(access.description, color = com.seleneling.browser.ui.theme.LyTextSecondary)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { approveSitePermission(access) }) { Text("继续") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { denySitePermission(access) }) { Text("拒绝") }
+                    },
                 )
             }
             externalPrompt?.let { prompt ->
