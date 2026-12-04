@@ -2871,6 +2871,9 @@ fun BrowserScreen(
                             refreshing = pullRefreshing,
                             translateProgress = trState?.progressFraction,
                             translateColor = trColor,
+                            // Issue #8 / 落月：胶囊下方的 40×4dp 蓝色把手不再显示（只关绘制，
+                            // 下拉刷新触摸区仍由网页层 HandleZoneFrame 判定，功能不变）。
+                            showHandle = false,
                         )
                     } else {
                         CollapsedCapsule(
