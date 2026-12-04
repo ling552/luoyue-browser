@@ -1,1 +1,6 @@
-test
+<!-- Issue #7: Added web permission declarations -->
+<!-- These permissions are required for file upload and web permission requests -->
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
