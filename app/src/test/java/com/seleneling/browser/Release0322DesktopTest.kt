@@ -1,6 +1,7 @@
 package com.seleneling.browser
 
 import android.webkit.WebView
+import androidx.webkit.UserAgentMetadata
 import com.seleneling.browser.identity.DesktopModeApplier
 import com.seleneling.browser.identity.DesktopViewportBinder
 import com.seleneling.browser.identity.DesktopViewportHost
@@ -54,6 +55,17 @@ private class FakeDesktopViewportHost : DesktopViewportHost {
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+
+private class FakeDesktopUserAgentMetadataHost(
+    var current: UserAgentMetadata,
+    var formFactors: Boolean = true,
+) : DesktopUserAgentMetadataHost {
+    override fun isSupported(settings: android.webkit.WebSettings) = true
+    override fun supportsFormFactors(settings: android.webkit.WebSettings) = formFactors
+    override fun read(settings: android.webkit.WebSettings) = current
+    override fun write(settings: android.webkit.WebSettings, metadata: UserAgentMetadata) { current = metadata }
+}
+
 class Release0322DesktopTest {
 
     // —— IdentityResolver ——
@@ -213,6 +225,36 @@ class Release0322DesktopTest {
         DesktopModeApplier.apply(view, identity, defaultUa)
         assertEquals(identity.userAgent, view.settings.userAgentString)
         assertTrue(view.settings.loadWithOverviewMode)
+    }
+
+
+    @Test fun desktopUaClientHintsMatchDesktopAndRestoreDefaultsOnMobile() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val initial = UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").setPlatformVersion("15").build()
+        val host = FakeDesktopUserAgentMetadataHost(initial)
+        val binder = DesktopViewportBinder(FakeDesktopViewportHost())
+        val desktop = IdentityResolver.resolve("example.com", IdentitySettings(desktopModeForCurrentTab = true))
+        DesktopModeApplier.apply(view, desktop, defaultUa, binder, host)
+        assertFalse(host.current.isMobile())
+        assertEquals("Windows", host.current.platform)
+        assertEquals("10.0.0", host.current.platformVersion)
+        assertEquals(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP), host.current.formFactors)
+        assertEquals("15", initial.platformVersion)
+        DesktopModeApplier.apply(view, IdentityResolver.resolve("example.com", IdentitySettings()), defaultUa, binder, host)
+        assertEquals(initial, host.current)
+    }
+
+    @Test fun desktopUaClientHintsUseMacPlatformForMacPreset() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val host = FakeDesktopUserAgentMetadataHost(UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").build())
+        val mac = IdentityResolver.resolve(
+            "example.com",
+            IdentitySettings(siteRules = listOf(SiteIdentityRule("example.com", UserAgentPresetId.SAFARI_MAC))),
+        )
+        DesktopModeApplier.apply(view, mac, defaultUa, DesktopViewportBinder(FakeDesktopViewportHost()), host)
+        assertFalse(host.current.isMobile())
+        assertEquals("macOS", host.current.platform)
+        assertEquals("14.0.0", host.current.platformVersion)
     }
 
     // —— 持久化：电脑模式跨重启不丢失 ——
