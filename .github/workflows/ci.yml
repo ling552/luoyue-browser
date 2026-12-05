@@ -61,7 +61,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libpulse0 libnss3 libxkbcommon0 libgbm1 libasound2t64
           sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd --force --name desktop-ci --package "system-images;android-35;google_apis;x86_64" --device pixel_2
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/desktop-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force --name desktop-ci --path "$ANDROID_AVD_HOME/desktop-ci.avd" --package "system-images;android-35;google_apis;x86_64" --device pixel_2
+          emulator -list-avds | grep -Fx desktop-ci
           sudo chmod a+rw /dev/kvm
           emulator -accel-check
           nohup emulator -avd desktop-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-snapshot-save -memory 2048 -cores 2 > "$RUNNER_TEMP/desktop-emulator.log" 2>&1 &
