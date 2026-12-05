@@ -13,6 +13,7 @@ android {
         applicationId = "com.seleneling.browser"
         minSdk = 26
         targetSdk = 37
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 42
         versionName = "0.3.26"
 
@@ -111,6 +112,9 @@ dependencies {
     implementation(libs.androidx.camera.view)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

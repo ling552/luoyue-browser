@@ -133,7 +133,9 @@ class Release0322DesktopTest {
     @Test fun desktopViewportScriptRewritesViewportMetaToWide() {
         val js = DesktopModeApplier.desktopViewportScript()
         assertTrue(js.contains("width=1280"))
-        assertTrue(js.contains("meta[name=\"viewport\"]"))
+        assertTrue(js.contains("querySelectorAll('meta')"))
+        assertTrue(js.contains("user-scalable=yes"))
+        assertTrue(js.contains("maximum-scale=5"))
         assertTrue(js.contains("MutationObserver"))
         assertTrue(js.contains("setAttribute('content', TARGET)"))
         assertTrue(js.contains("window.top !== window"))

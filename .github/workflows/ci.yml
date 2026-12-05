@@ -53,3 +53,36 @@ jobs:
 
       - name: Run unit tests and assemble release APK
         run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+
+      - name: Install emulator for desktop viewport and real pinch regression
+        run: |
+          set -e
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd --force --name desktop-ci --package "system-images;android-35;google_apis;x86_64" --device pixel_2
+          sudo chmod a+rw /dev/kvm
+          nohup emulator -avd desktop-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-metrics > "$RUNNER_TEMP/desktop-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          for i in $(seq 1 150); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell cmd webviewupdate getCurrentWebViewPackage || true
+
+      - name: Verify desktop CSS layout and native two-finger zoom in WebView
+        run: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.seleneling.browser.ui.DesktopModeDeviceTest --no-daemon
+
+      - name: Upload WebView device regression reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-webview-device-tests
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: ignore

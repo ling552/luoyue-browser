@@ -27,6 +27,15 @@ import com.seleneling.browser.script.ScriptLinks
 
 /** 暴露受保护的滚动范围，供条带滞回判定「收起后范围是否仍大于 48dp」。 */
 internal class LuoYueWebView(context: android.content.Context) : WebView(context) {
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.pointerCount > 1) parent?.requestDisallowInterceptTouchEvent(true)
+        val handled = super.onTouchEvent(event)
+        if (event.actionMasked == android.view.MotionEvent.ACTION_UP ||
+            event.actionMasked == android.view.MotionEvent.ACTION_CANCEL
+        ) parent?.requestDisallowInterceptTouchEvent(false)
+        return handled
+    }
+
     private val visualStateRequests = VisualStateRequests()
     var visualReadySeen: Boolean = false
         private set

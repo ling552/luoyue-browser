@@ -59,8 +59,24 @@ class HandleZoneFrame(context: Context) : FrameLayout(context) {
                 startY = ev.y
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                val wasLocked = pullLocked
                 tracking = false
                 armed = false
+                pullLocked = false
+                // 下拉刷新曾向网页发送 CANCEL。第二指到来时恢复首指 DOWN，随后把原始
+                // POINTER_DOWN/MOVE/UP 原样交回网页，不能继续吞掉整段双指缩放。
+                if (wasLocked) {
+                    val first = if (ev.actionIndex == 0) 1 else 0
+                    val properties = MotionEvent.PointerProperties().also { ev.getPointerProperties(first, it) }
+                    val coords = MotionEvent.PointerCoords().also { ev.getPointerCoords(first, it) }
+                    val down = MotionEvent.obtain(
+                        ev.downTime, ev.eventTime, MotionEvent.ACTION_DOWN, 1,
+                        arrayOf(properties), arrayOf(coords), ev.metaState, ev.buttonState,
+                        ev.xPrecision, ev.yPrecision, ev.deviceId, ev.edgeFlags, ev.source, ev.flags,
+                    )
+                    super.dispatchTouchEvent(down)
+                    down.recycle()
+                }
             }
             MotionEvent.ACTION_MOVE -> if (tracking) {
                 val dx = ev.x - startX
