@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   test-and-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -52,17 +52,27 @@ jobs:
           grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
 
       - name: Run unit tests and assemble release APK
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest --no-daemon
 
       - name: Install emulator for desktop viewport and real pinch regression
         run: |
           set -e
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y libpulse0 libnss3 libxkbcommon0 libgbm1 libasound2t64
           sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
           echo no | avdmanager create avd --force --name desktop-ci --package "system-images;android-35;google_apis;x86_64" --device pixel_2
           sudo chmod a+rw /dev/kvm
-          nohup emulator -avd desktop-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-metrics > "$RUNNER_TEMP/desktop-emulator.log" 2>&1 &
-          timeout 300 adb wait-for-device
+          emulator -accel-check
+          nohup emulator -avd desktop-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-snapshot-save -memory 2048 -cores 2 > "$RUNNER_TEMP/desktop-emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          trap 'tail -150 "$RUNNER_TEMP/desktop-emulator.log"' ERR
+          for i in $(seq 1 150); do
+            kill -0 "$EMULATOR_PID" || { cat "$RUNNER_TEMP/desktop-emulator.log"; exit 1; }
+            if adb devices | grep -q 'emulator-.*device$'; then break; fi
+            sleep 2
+          done
+          timeout 30 adb wait-for-device
           for i in $(seq 1 150); do
             if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
             sleep 2
@@ -85,4 +95,5 @@ jobs:
           path: |
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
+            ${{ runner.temp }}/desktop-emulator.log
           if-no-files-found: ignore
