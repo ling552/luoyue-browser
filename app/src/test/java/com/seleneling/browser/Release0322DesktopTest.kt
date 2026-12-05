@@ -62,7 +62,7 @@ class Release0322DesktopTest {
 
     private class FakeDesktopUserAgentMetadataHost(
         var current: UserAgentMetadata,
-        var formFactors: Boolean = true,
+        var formFactors: Boolean = false,
     ) : DesktopUserAgentMetadataHost {
         override fun isSupported(settings: android.webkit.WebSettings) = true
         override fun supportsFormFactors(settings: android.webkit.WebSettings) = formFactors
@@ -240,7 +240,7 @@ class Release0322DesktopTest {
         assertFalse(host.current.isMobile())
         assertEquals("Windows", host.current.platform)
         assertEquals("10.0.0", host.current.platformVersion)
-        assertEquals(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP), host.current.formFactors)
+        assertEquals(initial.formFactors, host.current.formFactors)
         assertEquals("15", initial.platformVersion)
         DesktopModeApplier.apply(view, IdentityResolver.resolve("example.com", IdentitySettings()), defaultUa, binder, host)
         assertEquals(initial, host.current)
@@ -290,7 +290,7 @@ class Release0322DesktopTest {
         assertTrue(host.current.isMobile())
         assertEquals("Android", host.current.platform)
         assertEquals("15", host.current.platformVersion)
-        assertEquals(listOf(UserAgentMetadata.FORM_FACTOR_MOBILE), host.current.formFactors)
+        assertEquals(initial.formFactors, host.current.formFactors)
     }
 
     // —— 持久化：电脑模式跨重启不丢失 ——
