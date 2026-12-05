@@ -10,6 +10,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebViewClient
+import android.webkit.ValueCallback
+import android.net.Uri
+import android.webkit.WebChromeClient.FileChooserParams
 import androidx.compose.ui.graphics.Color
 import com.seleneling.browser.download.DownloadRequest
 import com.seleneling.browser.incognito.IncognitoSession
@@ -44,6 +47,17 @@ internal class LuoYueWebView(context: android.content.Context) : WebView(context
         computeVerticalScrollRange(),
         computeVerticalScrollExtent(),
     )
+
+    internal var onDestroyWebAccess: (() -> Unit)? = null
+    private var webAccessCancelled = false
+
+    override fun destroy() {
+        if (!webAccessCancelled) {
+            webAccessCancelled = true
+            runCatching { onDestroyWebAccess?.invoke() }
+        }
+        super.destroy()
+    }
 }
 
 internal class WebCallbacks(
@@ -83,6 +97,14 @@ internal class WebCallbacks(
     /** 0.3.7：地址栏 / 历史更新。同文档导航（只改 #fragment）没有 onPageStarted，靠这里揭开误盖的板。 */
     val onVisitedHistory: (String?) -> Unit = { _ -> },
     val onAdblockHit: () -> Unit = {},
+    /** SAF document picker request; callback ownership is completed by BrowserScreen exactly once. */
+    val onFileChooserRequest: (WebView, ValueCallback<Array<Uri>>, FileChooserParams) -> Unit = { _, callback, _ -> callback.onReceiveValue(null) },
+    /** User-approved media request; runtime Android permission must be checked before grant. */
+    val onWebPermissionRequest: (WebView, android.webkit.PermissionRequest) -> Unit = { _, request -> request.deny() },
+    val onWebPermissionRequestCanceled: (WebView, android.webkit.PermissionRequest) -> Unit = { _, _ -> },
+    val onGeolocationPermissionsRequest: (WebView, String, android.webkit.GeolocationPermissions.Callback) -> Unit = { _, origin, callback -> callback.invoke(origin, false, false) },
+    /** Cancels pending chooser/site access when navigation starts or the WebView is destroyed. */
+    val onCancelWebAccess: (WebView) -> Unit = {},
     /** 0.3.10：主框架非网页协议，已拦截，避免 ERR_UNKNOWN_URL_SCHEME。返回 true 表示已处理。 */
     val onExternalUrl: (WebView, String) -> Boolean = { _, _ -> false },
 )
@@ -115,6 +137,8 @@ internal fun createBrowserWebView(
     var navigationGeneration = 0
     val mainHost = java.util.concurrent.atomic.AtomicReference<String?>(null)
     val view = LuoYueWebView(context)
+    view.onDestroyWebAccess = { cb.onCancelWebAccess(view) }
+    view.settings.setGeolocationEnabled(true)
     view.layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -184,6 +208,7 @@ internal fun createBrowserWebView(
     view.webViewClient = object : WebViewClient() {
         // WebView invokes onPageStarted for main-frame navigations only.
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            cb.onCancelWebAccess(view)
             mainHost.set(AddressInput.hostOf(url))
             synchronized(blocked) {
                 navigationGeneration++
@@ -315,6 +340,28 @@ internal fun createBrowserWebView(
         }
     }
     view.webChromeClient = object : WebChromeClient() {
+        override fun onShowFileChooser(
+            webView: WebView?,
+            filePathCallback: ValueCallback<Array<Uri>>?,
+            fileChooserParams: FileChooserParams?,
+        ): Boolean {
+            val callback = filePathCallback ?: return false
+            val completion = OneShotCompletion<Array<Uri>?> { callback.onReceiveValue(it) }
+            val guardedCallback = ValueCallback<Array<Uri>> { completion.complete(it) }
+            val params = fileChooserParams
+            if (webView == null || params == null) {
+                completion.complete(null)
+                return true
+            }
+            return try {
+                cb.onFileChooserRequest(webView, guardedCallback, params)
+                true
+            } catch (_: Exception) {
+                completion.complete(null)
+                true
+            }
+        }
+
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
             cb.onProgress(newProgress / 100f)
             view?.let { cb.onNavigation(it) }
@@ -338,12 +385,33 @@ internal fun createBrowserWebView(
         }
 
         override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
-            val resources = request?.resources
-            if (com.seleneling.browser.privacy.WebRtcShield.shouldDenyPermission(blockWebRtc(), resources)) {
-                request?.deny()
+            request ?: return
+            val resources = request.resources
+            if (com.seleneling.browser.privacy.WebRtcShield.shouldDenyPermission(blockWebRtc(), resources) ||
+                WebPermissionPolicy.allowedMediaResources(resources?.toList()) == null ||
+                !WebPermissionPolicy.matchesCurrentOrigin(request.origin.toString(), view.url)
+            ) {
+                request.deny()
                 return
             }
-            super.onPermissionRequest(request)
+            cb.onWebPermissionRequest(view, request)
+        }
+
+        override fun onPermissionRequestCanceled(request: android.webkit.PermissionRequest?) {
+            request?.let { cb.onWebPermissionRequestCanceled(view, it) }
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(
+            origin: String?,
+            callback: android.webkit.GeolocationPermissions.Callback?,
+        ) {
+            val callback = callback ?: return
+            val requestedOrigin = origin.orEmpty()
+            if (!WebPermissionPolicy.matchesCurrentOrigin(requestedOrigin, view.url)) {
+                callback.invoke(requestedOrigin, false, false)
+                return
+            }
+            cb.onGeolocationPermissionsRequest(view, requestedOrigin, callback)
         }
     }
     view.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
