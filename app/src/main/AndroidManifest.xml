@@ -67,6 +67,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.APP_BROWSER" />
             </intent-filter>
+            <!-- ROLE_BROWSER 候选必须能处理没有 host/path 的通用 http(s) URI。
+                 不要在这个过滤器中添加 host/path 或 MIME 限制。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -80,6 +82,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="http" />
                 <data android:scheme="https" />
+                <data android:host="*" />
                 <data android:mimeType="text/html" />
                 <data android:mimeType="application/xhtml+xml" />
             </intent-filter>

@@ -220,25 +220,39 @@ fun FavoritesHome(
             }
         }
         Spacer(Modifier.height(18.dp))
-        OutlinedTextField(
-            value = searchText,
-            onValueChange = { searchText = it },
-            modifier = Modifier.fillMaxWidth().height(56.dp).testTag("home-search-field"),
-            singleLine = true,
-            shape = RoundedCornerShape(18.dp),
-            placeholder = { Text("搜索或输入网址") },
-            leadingIcon = { LyIcon(LyIcons.Search, null, LyTextSecondary, size = 20.dp) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = {
-                val query = searchText.trim()
-                if (query.isNotEmpty()) { onSearch(query); searchText = "" }
-            }),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = LySurface, unfocusedContainerColor = LySurface,
-                disabledContainerColor = LySurface, focusedIndicatorColor = LyAccent,
-                unfocusedIndicatorColor = LyDivider,
-            ),
-        )
+        // Issue #8：开启液态玻璃时主页搜索栏也走 GlassSurface（底色透明、玻璃面在下方透出模糊背景）；
+        // 玻璃关闭时保持原样（实色 LySurface），testTag 仍留在 OutlinedTextField 上（既有测试依赖）。
+        val searchShape = RoundedCornerShape(18.dp)
+        val glassOn = LocalGlass.current.enabled
+        GlassSurface(
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = searchShape,
+            style = GlassStyle.Bar,
+            solidColor = LySurface,
+            shadow = false,
+        ) {
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = { searchText = it },
+                modifier = Modifier.fillMaxWidth().height(56.dp).testTag("home-search-field"),
+                singleLine = true,
+                shape = searchShape,
+                placeholder = { Text("搜索或输入网址") },
+                leadingIcon = { LyIcon(LyIcons.Search, null, LyTextSecondary, size = 20.dp) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = {
+                    val query = searchText.trim()
+                    if (query.isNotEmpty()) { onSearch(query); searchText = "" }
+                }),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = if (glassOn) Color.Transparent else LySurface,
+                    unfocusedContainerColor = if (glassOn) Color.Transparent else LySurface,
+                    disabledContainerColor = if (glassOn) Color.Transparent else LySurface,
+                    focusedIndicatorColor = LyAccent,
+                    unfocusedIndicatorColor = LyDivider,
+                ),
+            )
+        }
         Spacer(Modifier.height(18.dp))
         if (inReorder) {
             Box(Modifier.fillMaxWidth().padding(bottom = 10.dp), contentAlignment = Alignment.Center) {
