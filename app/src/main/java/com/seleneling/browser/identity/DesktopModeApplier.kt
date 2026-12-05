@@ -1,6 +1,9 @@
 package com.seleneling.browser.identity
 
+import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -16,20 +19,45 @@ import java.util.WeakHashMap
  * 所以桌面模式还要把视口改写为宽视口（默认 1280，见 [UserAgentPresets.DESKTOP_VIEWPORT_WIDTH]），
  * 响应式网站才会按桌面宽度出布局。
  *
- * 已知限制（不硬做）：navigator.userAgentData / Client Hints 受系统 WebView 限制，
- * 无法完整伪装——userAgentData.platform 仍报 Android，用 UA-CH 判断的网站仍可能
- * 识别为移动设备；视口改写覆盖的是按视口宽度出布局的绝大多数网站。
+ * 桌面 UA 还须同步设置 WebView 的 UA Client Hints 元数据，否则站点仍可能从
+ * Sec-CH-UA-Mobile / Sec-CH-UA-Platform 判断为 Android 手机并回送移动版页面。
+ * 系统 WebView 不支持该扩展时安全退回常规 UA 与宽视口处理。
  */
+interface DesktopUserAgentMetadataHost {
+    fun isSupported(settings: WebSettings): Boolean
+    fun supportsFormFactors(settings: WebSettings): Boolean
+    fun read(settings: WebSettings): UserAgentMetadata?
+    fun write(settings: WebSettings, metadata: UserAgentMetadata)
+}
+
+object AndroidDesktopUserAgentMetadataHost : DesktopUserAgentMetadataHost {
+    override fun isSupported(settings: WebSettings): Boolean =
+        runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA) }.getOrDefault(false)
+
+    override fun supportsFormFactors(settings: WebSettings): Boolean =
+        runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS) }.getOrDefault(false)
+
+    override fun read(settings: WebSettings): UserAgentMetadata? =
+        runCatching { WebSettingsCompat.getUserAgentMetadata(settings) }.getOrNull()
+
+    override fun write(settings: WebSettings, metadata: UserAgentMetadata) {
+        runCatching { WebSettingsCompat.setUserAgentMetadata(settings, metadata) }
+    }
+}
+
 object DesktopModeApplier {
     private val defaultViewportBinder = DesktopViewportBinder(AndroidDesktopViewportHost)
+    private val originalMetadata = Collections.synchronizedMap(WeakHashMap<WebView, UserAgentMetadata>())
 
     fun apply(
         view: WebView,
         identity: ResolvedIdentity,
         defaultUserAgent: String,
         viewportBinder: DesktopViewportBinder = defaultViewportBinder,
+        metadataHost: DesktopUserAgentMetadataHost = AndroidDesktopUserAgentMetadataHost,
     ) {
         val settings = view.settings
+        applyUserAgentMetadata(view, identity, metadataHost)
         settings.userAgentString = identity.userAgent ?: defaultUserAgent
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = identity.useDesktopViewport
@@ -42,8 +70,42 @@ object DesktopModeApplier {
         runCatching { viewportBinder.sync(view, identity.useDesktopViewport) }
     }
 
+    private fun applyUserAgentMetadata(
+        view: WebView,
+        identity: ResolvedIdentity,
+        host: DesktopUserAgentMetadataHost,
+    ) {
+        runCatching {
+            val settings = view.settings
+            if (!host.isSupported(settings)) return@runCatching
+            val original = synchronized(originalMetadata) {
+                originalMetadata[view] ?: host.read(settings)?.also { originalMetadata[view] = it }
+            } ?: return@runCatching
+
+            if (!identity.useDesktopViewport) {
+                host.write(settings, original)
+                return@runCatching
+            }
+
+            val ua = identity.userAgent.orEmpty()
+            val platformAndVersion = when {
+                ua.contains("Macintosh", ignoreCase = true) || ua.contains("Mac OS X", ignoreCase = true) -> "macOS" to "14.0.0"
+                ua.contains("Linux", ignoreCase = true) && !ua.contains("Android", ignoreCase = true) -> "Linux" to ""
+                else -> "Windows" to "10.0.0"
+            }
+            val builder = UserAgentMetadata.Builder(original)
+                .setMobile(false)
+                .setPlatform(platformAndVersion.first)
+                .setPlatformVersion(platformAndVersion.second)
+            if (host.supportsFormFactors(settings)) {
+                builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP))
+            }
+            host.write(settings, builder.build())
+        }
+    }
+
     /**
-     * 桌面视口改写脚本。幂等，可反复注入：
+     * 桌面视口改写脚本。幂等，可反复注入:
      * - 把已有的 viewport meta 改写为宽视口；页面本来没有时在 head 里补一个；
      * - head 还没解析出来时轮询等 head（document-start 时机可能早于 head）；
      * - MutationObserver 只监听 head（viewport meta 只在 head 里），兜住解析后期 /

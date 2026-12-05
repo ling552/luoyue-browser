@@ -69,16 +69,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.APP_BROWSER" />
             </intent-filter>
-            <!-- Issue #8：补 host="*" 与 path 前缀，和 Chrome / Firefox 的浏览器声明一致；
-                 部分国产 App 的「用浏览器打开」只列出能处理任意 host 网址的应用，之前只有 scheme 时会被过滤掉。 -->
+            <!-- ROLE_BROWSER 候选必须能处理没有 host/path 的通用 http(s) URI。
+                 不要在这个过滤器中添加 host/path 或 MIME 限制。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="http" />
                 <data android:scheme="https" />
-                <data android:host="*" />
-                <data android:pathPattern="/.*" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
