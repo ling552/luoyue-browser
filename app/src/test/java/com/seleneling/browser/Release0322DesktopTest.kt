@@ -57,17 +57,18 @@ private class FakeDesktopViewportHost : DesktopViewportHost {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 
-private class FakeDesktopUserAgentMetadataHost(
-    var current: UserAgentMetadata,
-    var formFactors: Boolean = true,
-) : DesktopUserAgentMetadataHost {
-    override fun isSupported(settings: android.webkit.WebSettings) = true
-    override fun supportsFormFactors(settings: android.webkit.WebSettings) = formFactors
-    override fun read(settings: android.webkit.WebSettings) = current
-    override fun write(settings: android.webkit.WebSettings, metadata: UserAgentMetadata) { current = metadata }
-}
 
 class Release0322DesktopTest {
+
+    private class FakeDesktopUserAgentMetadataHost(
+        var current: UserAgentMetadata,
+        var formFactors: Boolean = true,
+    ) : DesktopUserAgentMetadataHost {
+        override fun isSupported(settings: android.webkit.WebSettings) = true
+        override fun supportsFormFactors(settings: android.webkit.WebSettings) = formFactors
+        override fun read(settings: android.webkit.WebSettings) = current
+        override fun write(settings: android.webkit.WebSettings, metadata: UserAgentMetadata) { current = metadata }
+    }
 
     // —— IdentityResolver ——
 
