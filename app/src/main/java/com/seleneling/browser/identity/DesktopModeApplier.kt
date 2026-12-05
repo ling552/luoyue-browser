@@ -47,6 +47,7 @@ object AndroidDesktopUserAgentMetadataHost : DesktopUserAgentMetadataHost {
 
 object DesktopModeApplier {
     private val defaultViewportBinder = DesktopViewportBinder(AndroidDesktopViewportHost)
+    private val appliedDesktop = Collections.synchronizedMap(WeakHashMap<WebView, Boolean>())
     private val originalMetadata = Collections.synchronizedMap(WeakHashMap<WebView, UserAgentMetadata>())
 
     fun apply(
@@ -58,13 +59,18 @@ object DesktopModeApplier {
     ) {
         val settings = view.settings
         captureOriginalMetadata(view, metadataHost)
-        settings.userAgentString = identity.userAgent ?: defaultUserAgent
+        val userAgent = identity.userAgent ?: defaultUserAgent
+        if (settings.userAgentString != userAgent) settings.userAgentString = userAgent
         applyUserAgentMetadata(view, identity, defaultUserAgent, metadataHost)
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = identity.useDesktopViewport
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.setSupportZoom(true)
+        // 只在模式切换时清除上一文档的初始缩放，日常导航/回调不能抹掉用户双指缩放。
+        if (appliedDesktop.put(view, identity.useDesktopViewport) != identity.useDesktopViewport) {
+            view.setInitialScale(0)
+        }
         // 桌面开则在 document-start 登记视口改写脚本（每个新文档都跑），关则拆掉；
         // 登记失败（设备不支持）也不影响上面已生效的 UA 与缩放设置，页面开始 / 完成
         // 时还有 evaluateJavascript 补注入兜底。
@@ -124,77 +130,78 @@ object DesktopModeApplier {
     }
 
     /**
-     * 桌面视口改写脚本。幂等，可反复注入:
-     * - 把已有的 viewport meta 改写为宽视口；页面本来没有时在 head 里补一个；
-     * - head 还没解析出来时轮询等 head（document-start 时机可能早于 head）；
-     * - MutationObserver 只监听 head（viewport meta 只在 head 里），兜住解析后期 /
-     *   SPA 里后加或被页面脚本改回去的 meta，只在 content 与目标不一致时才写，
-     *   避免观察回调自循环；0.3.23：观察 head 用 childList + subtree + content
-     *   属性过滤，不再整文档 subtree 监听；meta 节点引用缓存起来（isConnected
-     *   失效时才重新查），不再每次全文档 querySelectorAll；
-     * - 只在主框架跑，iframe 的 viewport meta 不影响布局。
-     * 注意：不要在这里写块注释，JS 字符串里的斜杠星号会与 Kotlin 注释冲突，
-     * 也不要加 window.__lyDesktopViewport 这类一次性守卫——evaluateJavascript
-     * 补注入需要能重复跑同一份脚本。
+     * 宽视口 + 屏宽适配初始比例；明确允许双指缩放。修正所有 viewport meta（含大写名称和
+     * 重复声明），防止后面的移动端/禁缩放声明覆盖前面的桌面声明。头节点替换时重新绑定；
+     * 每文档只有一套观察器，DOM 突变合并处理，等待 head 有上限，不在缩放/滚动时重设比例。
      */
     fun desktopViewportScript(width: Int = UserAgentPresets.DESKTOP_VIEWPORT_WIDTH): String {
         val w = width.coerceIn(320, 4096)
         return """
             (function(){
               if (window.top !== window) return;
-              var TARGET = 'width=$w';
-              var cachedMeta = null;
-              function findMeta(){
-                if (cachedMeta && cachedMeta.isConnected) return cachedMeta;
-                var head = document.head;
-                var m = head ? head.querySelector('meta[name="viewport"]') : null;
-                if (!m) m = document.querySelector('meta[name="viewport"]');
-                cachedMeta = m;
-                return m;
+              var WIDTH = $w;
+              var key = '__lyDesktopViewportState';
+              if (window[key]) { window[key].apply(); return; }
+              var scheduled = false;
+              var head = null;
+              var attempts = 0;
+              function target(){
+                var screenWidth = Number(window.screen && window.screen.width);
+                if (!isFinite(screenWidth) || screenWidth <= 0) screenWidth = 360;
+                var scale = Math.min(1, screenWidth / WIDTH);
+                return 'width=$w, initial-scale=' + scale.toFixed(6) +
+                  ', minimum-scale=0.1, maximum-scale=5, user-scalable=yes';
+              }
+              function viewportNodes(){
+                var nodes = document.querySelectorAll('meta');
+                var result = [];
+                for (var i = 0; i < nodes.length; i++) {
+                  if ((nodes[i].getAttribute('name') || '').toLowerCase() === 'viewport') result.push(nodes[i]);
+                }
+                return result;
               }
               function apply(){
+                scheduled = false;
                 try {
-                  var doc = document;
-                  if (!doc || !doc.documentElement) return false;
-                  var meta = findMeta();
-                  if (meta) {
-                    if (meta.getAttribute('content') !== TARGET) meta.setAttribute('content', TARGET);
-                    return true;
+                  var nextHead = document.head;
+                  if (!nextHead) return false;
+                  if (head !== nextHead) {
+                    head = nextHead;
+                    headObserver.disconnect();
+                    headObserver.observe(head, {childList:true, subtree:true, attributes:true, attributeFilter:['content','name']});
                   }
-                  var head = doc.head || doc.getElementsByTagName('head')[0];
-                  if (!head) return false;
-                  var m = doc.createElement('meta');
-                  m.setAttribute('name', 'viewport');
-                  m.setAttribute('content', TARGET);
-                  head.appendChild(m);
-                  cachedMeta = m;
+                  var metas = viewportNodes();
+                  if (!metas.length) {
+                    var meta = document.createElement('meta');
+                    meta.setAttribute('name', 'viewport');
+                    head.appendChild(meta);
+                    metas.push(meta);
+                  }
+                  var TARGET = target();
+                  for (var i = 0; i < metas.length; i++) {
+                    var meta = metas[i];
+                    if (meta.getAttribute('content') !== TARGET) meta.setAttribute('content', TARGET);
+                  }
                   return true;
                 } catch (e) { return false; }
               }
+              function schedule(){
+                if (scheduled) return;
+                scheduled = true;
+                Promise.resolve().then(apply);
+              }
+              var headObserver = new MutationObserver(schedule);
+              var rootObserver = new MutationObserver(schedule);
               function ensure(){
-                if (apply()) return;
-                setTimeout(ensure, 20);
+                if (document.documentElement) {
+                  rootObserver.observe(document.documentElement, {childList:true});
+                }
+                if (!apply() && ++attempts < 200) setTimeout(ensure, 20);
               }
+              window[key] = {apply:apply};
               ensure();
-              function watch(){
-                try {
-                  if (!document.documentElement) { setTimeout(watch, 20); return; }
-                  if (window.__lyDesktopViewportObs) return;
-                  var head = document.head;
-                  var obs = new MutationObserver(function(){
-                    if (!head) {
-                      var h = document.head;
-                      if (h) { head = h; obs.disconnect(); obs.observe(head, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']}); }
-                    }
-                    apply();
-                  });
-                  if (head) obs.observe(head, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']});
-                  else obs.observe(document.documentElement, {childList: true});
-                  window.__lyDesktopViewportObs = obs;
-                } catch (e) {}
-              }
-              watch();
               document.addEventListener('DOMContentLoaded', apply);
+              window.addEventListener('orientationchange', schedule);
             })()
         """.trimIndent()
     }
