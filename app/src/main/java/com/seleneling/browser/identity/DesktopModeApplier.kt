@@ -144,6 +144,7 @@ object DesktopModeApplier {
               if (window[key]) { window[key].apply(); return; }
               var scheduled = false;
               var head = null;
+              var cachedMetas = null;
               var attempts = 0;
               function target(){
                 var screenWidth = Number(window.screen && window.screen.width);
@@ -153,11 +154,13 @@ object DesktopModeApplier {
                   ', minimum-scale=0.1, maximum-scale=5, user-scalable=yes';
               }
               function viewportNodes(){
-                var nodes = document.querySelectorAll('meta');
+                if (cachedMetas) return cachedMetas;
+                var nodes = document.head ? document.head.querySelectorAll('meta') : [];
                 var result = [];
                 for (var i = 0; i < nodes.length; i++) {
                   if ((nodes[i].getAttribute('name') || '').toLowerCase() === 'viewport') result.push(nodes[i]);
                 }
+                cachedMetas = result;
                 return result;
               }
               function apply(){
@@ -167,6 +170,7 @@ object DesktopModeApplier {
                   if (!nextHead) return false;
                   if (head !== nextHead) {
                     head = nextHead;
+                    cachedMetas = null;
                     headObserver.disconnect();
                     headObserver.observe(head, {childList:true, subtree:true, attributes:true, attributeFilter:['content','name']});
                   }
@@ -185,7 +189,11 @@ object DesktopModeApplier {
                   return true;
                 } catch (e) { return false; }
               }
-              function schedule(){
+              function schedule(records){
+                if (!records || !records.length) cachedMetas = null;
+                else for (var i = 0; i < records.length; i++) {
+                  if (records[i].type === 'childList' || records[i].attributeName === 'name') cachedMetas = null;
+                }
                 if (scheduled) return;
                 scheduled = true;
                 Promise.resolve().then(apply);
