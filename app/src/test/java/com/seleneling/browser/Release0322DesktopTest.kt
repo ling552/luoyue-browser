@@ -1,7 +1,9 @@
 package com.seleneling.browser
 
 import android.webkit.WebView
+import androidx.webkit.UserAgentMetadata
 import com.seleneling.browser.identity.DesktopModeApplier
+import com.seleneling.browser.identity.DesktopUserAgentMetadataHost
 import com.seleneling.browser.identity.DesktopViewportBinder
 import com.seleneling.browser.identity.DesktopViewportHost
 import com.seleneling.browser.identity.IdentityResolver
@@ -54,7 +56,19 @@ private class FakeDesktopViewportHost : DesktopViewportHost {
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+
+
 class Release0322DesktopTest {
+
+    private class FakeDesktopUserAgentMetadataHost(
+        var current: UserAgentMetadata,
+        var formFactors: Boolean = false,
+    ) : DesktopUserAgentMetadataHost {
+        override fun isSupported(settings: android.webkit.WebSettings) = true
+        override fun supportsFormFactors(settings: android.webkit.WebSettings) = formFactors
+        override fun read(settings: android.webkit.WebSettings) = current
+        override fun write(settings: android.webkit.WebSettings, metadata: UserAgentMetadata) { current = metadata }
+    }
 
     // —— IdentityResolver ——
 
@@ -66,6 +80,16 @@ class Release0322DesktopTest {
         assertTrue(id.userAgent!!.contains("Windows NT 10.0"))
         assertFalse(id.userAgent.contains("Mobile"))
         assertTrue(id.userAgent.contains("Chrome/131.0.0.0"))
+    }
+
+    @Test fun alwaysDesktopPolicyResolvesDesktopUaAndViewport() {
+        val id = IdentityResolver.resolve(
+            "example.com",
+            IdentitySettings(desktopModeAlwaysForHost = true),
+        )
+        assertEquals(UserAgentPresetId.CHROME_DESKTOP, id.presetId)
+        assertTrue(id.useDesktopViewport)
+        assertTrue(id.userAgent!!.contains("Windows NT 10.0"))
     }
 
     @Test fun normalModeKeepsSystemUaAndNoDesktopViewport() {
@@ -109,7 +133,9 @@ class Release0322DesktopTest {
     @Test fun desktopViewportScriptRewritesViewportMetaToWide() {
         val js = DesktopModeApplier.desktopViewportScript()
         assertTrue(js.contains("width=1280"))
-        assertTrue(js.contains("meta[name=\"viewport\"]"))
+        assertTrue(js.contains("querySelectorAll('meta')"))
+        assertTrue(js.contains("user-scalable=yes"))
+        assertTrue(js.contains("maximum-scale=5"))
         assertTrue(js.contains("MutationObserver"))
         assertTrue(js.contains("setAttribute('content', TARGET)"))
         assertTrue(js.contains("window.top !== window"))
@@ -176,6 +202,8 @@ class Release0322DesktopTest {
         assertEquals(identity.userAgent, view.settings.userAgentString)
         assertTrue(view.settings.useWideViewPort)
         assertTrue(view.settings.loadWithOverviewMode)
+        assertTrue("页面缩放必须开启", view.settings.supportZoom())
+        assertTrue("内置缩放控件必须开启（双指/±入口的基础）", view.settings.builtInZoomControls)
         assertTrue(binder.isBound(view))
         assertEquals(1, host.binds.size)
     }
@@ -201,6 +229,70 @@ class Release0322DesktopTest {
         DesktopModeApplier.apply(view, identity, defaultUa)
         assertEquals(identity.userAgent, view.settings.userAgentString)
         assertTrue(view.settings.loadWithOverviewMode)
+    }
+
+
+    @Test fun desktopUaClientHintsMatchDesktopAndRestoreDefaultsOnMobile() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val initial = UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").setPlatformVersion("15").build()
+        val host = FakeDesktopUserAgentMetadataHost(initial)
+        val binder = DesktopViewportBinder(FakeDesktopViewportHost())
+        val desktop = IdentityResolver.resolve("example.com", IdentitySettings(desktopModeForCurrentTab = true))
+        DesktopModeApplier.apply(view, desktop, defaultUa, binder, host)
+        assertFalse(host.current.isMobile())
+        assertEquals("Windows", host.current.platform)
+        assertEquals("10.0.0", host.current.platformVersion)
+        assertEquals(initial.formFactors, host.current.formFactors)
+        assertEquals("15", initial.platformVersion)
+        DesktopModeApplier.apply(view, IdentityResolver.resolve("example.com", IdentitySettings()), defaultUa, binder, host)
+        assertEquals(initial, host.current)
+    }
+
+    @Test fun desktopUaClientHintsUseMacPlatformForMacPreset() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val host = FakeDesktopUserAgentMetadataHost(UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").build())
+        val mac = IdentityResolver.resolve(
+            "example.com",
+            IdentitySettings(siteRules = listOf(SiteIdentityRule("example.com", UserAgentPresetId.SAFARI_MAC))),
+        )
+        DesktopModeApplier.apply(view, mac, defaultUa, DesktopViewportBinder(FakeDesktopViewportHost()), host)
+        assertFalse(host.current.isMobile())
+        assertEquals("macOS", host.current.platform)
+        assertEquals("14.0.0", host.current.platformVersion)
+    }
+
+
+    @Test fun desktopViewportOnlyRuleDoesNotRewriteMobileClientHints() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val initial = UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").build()
+        val host = FakeDesktopUserAgentMetadataHost(initial)
+        val identity = IdentityResolver.resolve(
+            "example.com",
+            IdentitySettings(siteRules = listOf(SiteIdentityRule("example.com", UserAgentPresetId.DEFAULT, forceDesktopViewport = true))),
+        )
+
+        DesktopModeApplier.apply(view, identity, defaultUa, DesktopViewportBinder(FakeDesktopViewportHost()), host)
+
+        assertTrue(host.current.isMobile())
+        assertEquals("Android", host.current.platform)
+    }
+
+
+    @Test fun mobileUaAfterDesktopRestoresMobileHintsWithoutLosingBaseline() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val initial = UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").setPlatformVersion("15").build()
+        val host = FakeDesktopUserAgentMetadataHost(initial)
+        val binder = DesktopViewportBinder(FakeDesktopViewportHost())
+        val desktop = IdentityResolver.resolve("example.com", IdentitySettings(desktopModeForCurrentTab = true))
+        DesktopModeApplier.apply(view, desktop, defaultUa, binder, host)
+        assertFalse(host.current.isMobile())
+
+        DesktopModeApplier.apply(view, IdentityResolver.resolve("example.com", IdentitySettings()), defaultUa, binder, host)
+
+        assertTrue(host.current.isMobile())
+        assertEquals("Android", host.current.platform)
+        assertEquals("15", host.current.platformVersion)
+        assertEquals(initial.formFactors, host.current.formFactors)
     }
 
     // —— 持久化：电脑模式跨重启不丢失 ——
