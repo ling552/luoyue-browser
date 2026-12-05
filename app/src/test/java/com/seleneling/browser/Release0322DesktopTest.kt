@@ -3,6 +3,7 @@ package com.seleneling.browser
 import android.webkit.WebView
 import androidx.webkit.UserAgentMetadata
 import com.seleneling.browser.identity.DesktopModeApplier
+import com.seleneling.browser.identity.DesktopUserAgentMetadataHost
 import com.seleneling.browser.identity.DesktopViewportBinder
 import com.seleneling.browser.identity.DesktopViewportHost
 import com.seleneling.browser.identity.IdentityResolver
@@ -255,6 +256,40 @@ class Release0322DesktopTest {
         assertFalse(host.current.isMobile())
         assertEquals("macOS", host.current.platform)
         assertEquals("14.0.0", host.current.platformVersion)
+    }
+
+
+    @Test fun desktopViewportOnlyRuleDoesNotRewriteMobileClientHints() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val initial = UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").build()
+        val host = FakeDesktopUserAgentMetadataHost(initial)
+        val identity = IdentityResolver.resolve(
+            "example.com",
+            IdentitySettings(siteRules = listOf(SiteIdentityRule("example.com", UserAgentPresetId.DEFAULT, forceDesktopViewport = true))),
+        )
+
+        DesktopModeApplier.apply(view, identity, defaultUa, DesktopViewportBinder(FakeDesktopViewportHost()), host)
+
+        assertTrue(host.current.isMobile())
+        assertEquals("Android", host.current.platform)
+    }
+
+
+    @Test fun mobileUaAfterDesktopRestoresMobileHintsWithoutLosingBaseline() {
+        val (view, defaultUa) = webViewWithDefaultUa()
+        val initial = UserAgentMetadata.Builder().setMobile(true).setPlatform("Android").setPlatformVersion("15").build()
+        val host = FakeDesktopUserAgentMetadataHost(initial)
+        val binder = DesktopViewportBinder(FakeDesktopViewportHost())
+        val desktop = IdentityResolver.resolve("example.com", IdentitySettings(desktopModeForCurrentTab = true))
+        DesktopModeApplier.apply(view, desktop, defaultUa, binder, host)
+        assertFalse(host.current.isMobile())
+
+        DesktopModeApplier.apply(view, IdentityResolver.resolve("example.com", IdentitySettings()), defaultUa, binder, host)
+
+        assertTrue(host.current.isMobile())
+        assertEquals("Android", host.current.platform)
+        assertEquals("15", host.current.platformVersion)
+        assertEquals(listOf(UserAgentMetadata.FORM_FACTOR_MOBILE), host.current.formFactors)
     }
 
     // —— 持久化：电脑模式跨重启不丢失 ——
