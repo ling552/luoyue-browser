@@ -43,6 +43,7 @@ jobs:
       #（2026-11-30 第一次运行就是这么失败的）。
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -77,6 +78,11 @@ jobs:
           sed -i 's|<api-level>36</api-level>|<api-level>37</api-level>|' "$P37/package.xml"
           sed -i 's|Android SDK Platform 36|Android SDK Platform 37|' "$P37/package.xml"
           ls "$P37/source.properties" && grep -E 'ApiLevel|Platform.Version' "$P37/source.properties"
+
+      - name: Use Maven Central mirror for rate-limited runner
+        run: |
+          # 构建环境镜像；不修改提交里的仓库配置。
+          sed -i 's#mavenCentral()#maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }#g' settings.gradle.kts
 
       - name: Run JVM regression tests
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest --no-daemon
