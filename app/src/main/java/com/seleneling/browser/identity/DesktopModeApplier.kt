@@ -57,8 +57,9 @@ object DesktopModeApplier {
         metadataHost: DesktopUserAgentMetadataHost = AndroidDesktopUserAgentMetadataHost,
     ) {
         val settings = view.settings
-        applyUserAgentMetadata(view, identity, metadataHost)
+        captureOriginalMetadata(view, metadataHost)
         settings.userAgentString = identity.userAgent ?: defaultUserAgent
+        applyUserAgentMetadata(view, identity, defaultUserAgent, metadataHost)
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = identity.useDesktopViewport
         settings.builtInZoomControls = true
@@ -70,35 +71,53 @@ object DesktopModeApplier {
         runCatching { viewportBinder.sync(view, identity.useDesktopViewport) }
     }
 
+    private fun captureOriginalMetadata(view: WebView, host: DesktopUserAgentMetadataHost) {
+        runCatching {
+            val settings = view.settings
+            if (!host.isSupported(settings)) return@runCatching
+            synchronized(originalMetadata) {
+                if (view !in originalMetadata) host.read(settings)?.let { originalMetadata[view] = it }
+            }
+        }
+    }
+
     private fun applyUserAgentMetadata(
         view: WebView,
         identity: ResolvedIdentity,
+        defaultUserAgent: String,
         host: DesktopUserAgentMetadataHost,
     ) {
         runCatching {
             val settings = view.settings
             if (!host.isSupported(settings)) return@runCatching
-            val original = synchronized(originalMetadata) {
-                originalMetadata[view] ?: host.read(settings)?.also { originalMetadata[view] = it }
-            } ?: return@runCatching
-
-            if (!identity.useDesktopViewport) {
+            val original = synchronized(originalMetadata) { originalMetadata[view] } ?: return@runCatching
+            val defaultIsMobile = Regex("\\bMobile\\b", RegexOption.IGNORE_CASE).containsMatchIn(defaultUserAgent)
+            val ua = identity.userAgent.orEmpty()
+            val platformAndVersion = when {
+                identity.useDesktopViewport && (ua.contains("Macintosh", ignoreCase = true) || ua.contains("Mac OS X", ignoreCase = true)) -> "macOS" to "14.0.0"
+                identity.useDesktopViewport && ua.contains("Windows NT", ignoreCase = true) -> "Windows" to "10.0.0"
+                identity.useDesktopViewport && ua.contains("Linux", ignoreCase = true) && !ua.contains("Android", ignoreCase = true) -> "Linux" to ""
+                else -> null
+            }
+            if (platformAndVersion == null && !defaultIsMobile) {
                 host.write(settings, original)
                 return@runCatching
             }
-
-            val ua = identity.userAgent.orEmpty()
-            val platformAndVersion = when {
-                ua.contains("Macintosh", ignoreCase = true) || ua.contains("Mac OS X", ignoreCase = true) -> "macOS" to "14.0.0"
-                ua.contains("Linux", ignoreCase = true) && !ua.contains("Android", ignoreCase = true) -> "Linux" to ""
-                else -> "Windows" to "10.0.0"
-            }
             val builder = UserAgentMetadata.Builder(original)
-                .setMobile(false)
-                .setPlatform(platformAndVersion.first)
-                .setPlatformVersion(platformAndVersion.second)
-            if (host.supportsFormFactors(settings)) {
-                builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP))
+            if (platformAndVersion != null) {
+                builder.setMobile(false)
+                    .setPlatform(platformAndVersion.first)
+                    .setPlatformVersion(platformAndVersion.second)
+                if (host.supportsFormFactors(settings)) {
+                    builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP))
+                }
+            } else {
+                builder.setMobile(true)
+                    .setPlatform(original.platform ?: "Android")
+                    .setPlatformVersion(original.platformVersion)
+                if (host.supportsFormFactors(settings)) {
+                    builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_MOBILE))
+                }
             }
             host.write(settings, builder.build())
         }
