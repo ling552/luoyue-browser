@@ -157,8 +157,8 @@ internal val IslandLightFill = Color(0xFFFFFFFF) // 0.3.3：条带透明后胶�
 internal val IslandLightStroke = Color(0xFFE2E8F2)
 /** 浅色主题灵动工具栏背后的顶部条带（安卓设计 0.3.0 复核）：与网页一样亮，不再淡染成蓝灰。玻璃开启时同样适用。 */
 val IslandBandLight = Color(0xFFF6F8FC)
-/** 浅色主题 + 液态玻璃的胶囊：白色约 80% 不透明（复核由 66% 提高）。 */
-internal val IslandLightGlassFill = Color(0xE6FFFFFF) // 0.3.3：80% → 90%，压在网页上也看得清
+/** 浅色主题 + 液态玻璃的胶囊：白色约 70% 不透明（Issue #8：让模糊背景透出来，之前 90% 看不出玻璃）。 */
+internal val IslandLightGlassFill = Color(0xB3FFFFFF)
 /** 浅色胶囊文字。 */
 internal val IslandLightInk = Color(0xFF1C1E24)
 
@@ -184,12 +184,12 @@ fun rememberIslandPalette(style: IslandStyle): IslandPalette {
     )
     return when {
         // 0.3.0（零 11-26）：浅色主题即使开着液态玻璃也必须是浅色（白），不再是深灰。
-        // 安卓设计复核（11-26）：玻璃开启时浅色 = 白色约 80% 不透明（0xCC），无模糊背景源时用 94% 白
+        // Issue #8：玻璃开启时浅色 = 白色约 70% 不透明（0xB3），无模糊背景源时仍用不透明白
         style == IslandStyle.FOLLOW_THEME && glass && !dark -> lightPalette.copy(glassFill = IslandLightGlassFill, fallbackFill = IslandLightFill)
         // 玻璃（深色主题）：深灰半透磨砂 + 白字白图标（稿 22 / 23 的 -glass）
         // 玻璃（深色主题）：#24283A 约 94% 不透明 + 浅色字（安卓设计补充 11-26）
         style == IslandStyle.FOLLOW_THEME && glass -> IslandPalette(
-            solid = Color(0xFF24283A), glassFill = Color(0xF024283A), fallbackFill = Color(0xF024283A),
+            solid = Color(0xFF24283A), glassFill = Color(0xCC24283A), fallbackFill = Color(0xF024283A),
             ink = Color(0xFFF4F5F7), muted = Color(0xFFAEB4BE), disabled = Color(0x66F4F5F7),
             inset = Color(0x24FFFFFF), ring = Color(0x33FFFFFF), highlight = Color(0x14FFFFFF),
         )
