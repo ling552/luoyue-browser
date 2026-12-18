@@ -439,6 +439,45 @@ class NavCoverTest {
         assertTrue(missed.visualMissed)
     }
 
+    // 0.3.27：完成事件已到、进度仍卡在 0.99 以下时，使用有界宽限揭开；不自动重载。
+    @Test fun finishWithoutProgressArmsBoundedFallback() {
+        var c = covered(now = 0L).onPageFinished(null, null, now = 100L)
+        assertEquals("旧语义：进度未到时不写 finishedAt", 0L, c.finishedAt)
+        assertEquals(100L, c.finishedNoProgressAt)
+        assertEquals(
+            100L + NavCover.NO_PROGRESS_VISUAL_MISS_MS,
+            c.visualMissDeadline(),
+        )
+        assertTrue(c.tick(100L + NavCover.NO_PROGRESS_VISUAL_MISS_MS - 1).covering)
+        c = c.tick(100L + NavCover.NO_PROGRESS_VISUAL_MISS_MS)
+        assertFalse("有界兜底必须揭开，不能等到 20 秒", c.covering)
+        assertTrue(c.visualMissed)
+        // 兜底只揭开，不自动重载：reloadCount 仍为 0。
+        assertEquals(0, c.reloadCount)
+    }
+
+    @Test fun lateOldPageFinishAfterPageStartedIsIgnored() {
+        var c = NavCover().beginLoad(0L, fromUrl = "https://a.com/p", targetUrl = "https://b.com/")
+        c = c.onPageStarted(10L).onProgress(1.0f, "https://b.com/", now = 20L)
+        val afterOld = c.onPageFinished("https://a.com/p", "https://b.com/", now = 30L)
+        assertFalse("迟到的旧页完成不得置 finished", afterOld.finished)
+        assertEquals(0L, afterOld.finishedNoProgressAt)
+        val afterNew = c.onPageFinished("https://b.com/", "https://b.com/", now = 40L)
+        assertTrue(afterNew.finished)
+        assertEquals(40L, afterNew.finishedNoProgressAt)
+    }
+
+    @Test fun revealFallbackIsBounded() {
+        val reveal = covered(now = 0L)
+            .onPageFinished(null, null, now = 100L)
+            .onVisualStateReady()
+            .onRevealStart(2_000L)
+        assertTrue(reveal.covering)
+        assertTrue(NavCover.REVEAL_FALLBACK_MS > 0L)
+        assertTrue("reveal 兜底必须短于普通 20 秒", NavCover.REVEAL_FALLBACK_MS < NavCover.TIMEOUT_MS)
+        assertFalse(reveal.onStop().covering)
+    }
+
     // 0.3.23：完成事件迟迟不来时不再另起第二条计时线——只有进度 ≥ 0.99、完成事件
     // 没到时，兜底永不武装（流式响应 / 长连接的页面进度到 0.99 后完成事件可能还要
     // 等一阵，不应被当成漏信号揭开重载）；只等 20 秒超时。轮询间隔也不再按

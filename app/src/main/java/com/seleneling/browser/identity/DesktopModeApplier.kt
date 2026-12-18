@@ -1,6 +1,9 @@
 package com.seleneling.browser.identity
 
+import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -16,104 +19,197 @@ import java.util.WeakHashMap
  * 所以桌面模式还要把视口改写为宽视口（默认 1280，见 [UserAgentPresets.DESKTOP_VIEWPORT_WIDTH]），
  * 响应式网站才会按桌面宽度出布局。
  *
- * 已知限制（不硬做）：navigator.userAgentData / Client Hints 受系统 WebView 限制，
- * 无法完整伪装——userAgentData.platform 仍报 Android，用 UA-CH 判断的网站仍可能
- * 识别为移动设备；视口改写覆盖的是按视口宽度出布局的绝大多数网站。
+ * 桌面 UA 还须同步设置 WebView 的 UA Client Hints 元数据，否则站点仍可能从
+ * Sec-CH-UA-Mobile / Sec-CH-UA-Platform 判断为 Android 手机并回送移动版页面。
+ * 系统 WebView 不支持该扩展时安全退回常规 UA 与宽视口处理。
  */
+interface DesktopUserAgentMetadataHost {
+    fun isSupported(settings: WebSettings): Boolean
+    fun supportsFormFactors(settings: WebSettings): Boolean
+    fun read(settings: WebSettings): UserAgentMetadata?
+    fun write(settings: WebSettings, metadata: UserAgentMetadata)
+}
+
+object AndroidDesktopUserAgentMetadataHost : DesktopUserAgentMetadataHost {
+    override fun isSupported(settings: WebSettings): Boolean =
+        runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA) }.getOrDefault(false)
+
+    override fun supportsFormFactors(settings: WebSettings): Boolean =
+        runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS) }.getOrDefault(false)
+
+    override fun read(settings: WebSettings): UserAgentMetadata? =
+        runCatching { WebSettingsCompat.getUserAgentMetadata(settings) }.getOrNull()
+
+    override fun write(settings: WebSettings, metadata: UserAgentMetadata) {
+        runCatching { WebSettingsCompat.setUserAgentMetadata(settings, metadata) }
+    }
+}
+
 object DesktopModeApplier {
     private val defaultViewportBinder = DesktopViewportBinder(AndroidDesktopViewportHost)
+    private val appliedDesktop = Collections.synchronizedMap(WeakHashMap<WebView, Boolean>())
+    private val originalMetadata = Collections.synchronizedMap(WeakHashMap<WebView, UserAgentMetadata>())
 
     fun apply(
         view: WebView,
         identity: ResolvedIdentity,
         defaultUserAgent: String,
         viewportBinder: DesktopViewportBinder = defaultViewportBinder,
+        metadataHost: DesktopUserAgentMetadataHost = AndroidDesktopUserAgentMetadataHost,
     ) {
         val settings = view.settings
-        settings.userAgentString = identity.userAgent ?: defaultUserAgent
+        captureOriginalMetadata(view, metadataHost)
+        val userAgent = identity.userAgent ?: defaultUserAgent
+        if (settings.userAgentString != userAgent) settings.userAgentString = userAgent
+        applyUserAgentMetadata(view, identity, defaultUserAgent, metadataHost)
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = identity.useDesktopViewport
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.setSupportZoom(true)
+        // 只在模式切换时清除上一文档的初始缩放，日常导航/回调不能抹掉用户双指缩放。
+        if (appliedDesktop.put(view, identity.useDesktopViewport) != identity.useDesktopViewport) {
+            view.setInitialScale(0)
+        }
         // 桌面开则在 document-start 登记视口改写脚本（每个新文档都跑），关则拆掉；
         // 登记失败（设备不支持）也不影响上面已生效的 UA 与缩放设置，页面开始 / 完成
         // 时还有 evaluateJavascript 补注入兜底。
         runCatching { viewportBinder.sync(view, identity.useDesktopViewport) }
     }
 
+    private fun captureOriginalMetadata(view: WebView, host: DesktopUserAgentMetadataHost) {
+        runCatching {
+            val settings = view.settings
+            if (!host.isSupported(settings)) return@runCatching
+            synchronized(originalMetadata) {
+                if (view !in originalMetadata) host.read(settings)?.let { originalMetadata[view] = it }
+            }
+        }
+    }
+
+    private fun applyUserAgentMetadata(
+        view: WebView,
+        identity: ResolvedIdentity,
+        defaultUserAgent: String,
+        host: DesktopUserAgentMetadataHost,
+    ) {
+        runCatching {
+            val settings = view.settings
+            if (!host.isSupported(settings)) return@runCatching
+            val original = synchronized(originalMetadata) { originalMetadata[view] } ?: return@runCatching
+            val defaultIsMobile = Regex("\\bMobile\\b", RegexOption.IGNORE_CASE).containsMatchIn(defaultUserAgent)
+            val ua = identity.userAgent.orEmpty()
+            val platformAndVersion = when {
+                identity.useDesktopViewport && (ua.contains("Macintosh", ignoreCase = true) || ua.contains("Mac OS X", ignoreCase = true)) -> "macOS" to "14.0.0"
+                identity.useDesktopViewport && ua.contains("Windows NT", ignoreCase = true) -> "Windows" to "10.0.0"
+                identity.useDesktopViewport && ua.contains("Linux", ignoreCase = true) && !ua.contains("Android", ignoreCase = true) -> "Linux" to ""
+                else -> null
+            }
+            if (platformAndVersion == null && !defaultIsMobile) {
+                host.write(settings, original)
+                return@runCatching
+            }
+            val builder = UserAgentMetadata.Builder(original)
+            if (platformAndVersion != null) {
+                builder.setMobile(false)
+                    .setPlatform(platformAndVersion.first)
+                    .setPlatformVersion(platformAndVersion.second)
+                if (host.supportsFormFactors(settings)) {
+                    builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP))
+                }
+            } else {
+                builder.setMobile(true)
+                    .setPlatform(original.platform ?: "Android")
+                    .setPlatformVersion(original.platformVersion)
+                if (host.supportsFormFactors(settings)) {
+                    builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_MOBILE))
+                }
+            }
+            host.write(settings, builder.build())
+        }
+    }
+
     /**
-     * 桌面视口改写脚本。幂等，可反复注入：
-     * - 把已有的 viewport meta 改写为宽视口；页面本来没有时在 head 里补一个；
-     * - head 还没解析出来时轮询等 head（document-start 时机可能早于 head）；
-     * - MutationObserver 只监听 head（viewport meta 只在 head 里），兜住解析后期 /
-     *   SPA 里后加或被页面脚本改回去的 meta，只在 content 与目标不一致时才写，
-     *   避免观察回调自循环；0.3.23：观察 head 用 childList + subtree + content
-     *   属性过滤，不再整文档 subtree 监听；meta 节点引用缓存起来（isConnected
-     *   失效时才重新查），不再每次全文档 querySelectorAll；
-     * - 只在主框架跑，iframe 的 viewport meta 不影响布局。
-     * 注意：不要在这里写块注释，JS 字符串里的斜杠星号会与 Kotlin 注释冲突，
-     * 也不要加 window.__lyDesktopViewport 这类一次性守卫——evaluateJavascript
-     * 补注入需要能重复跑同一份脚本。
+     * 宽视口 + 屏宽适配初始比例；明确允许双指缩放。修正所有 viewport meta（含大写名称和
+     * 重复声明），防止后面的移动端/禁缩放声明覆盖前面的桌面声明。头节点替换时重新绑定；
+     * 每文档只有一套观察器，DOM 突变合并处理，等待 head 有上限，不在缩放/滚动时重设比例。
      */
     fun desktopViewportScript(width: Int = UserAgentPresets.DESKTOP_VIEWPORT_WIDTH): String {
         val w = width.coerceIn(320, 4096)
         return """
             (function(){
               if (window.top !== window) return;
-              var TARGET = 'width=$w';
-              var cachedMeta = null;
-              function findMeta(){
-                if (cachedMeta && cachedMeta.isConnected) return cachedMeta;
-                var head = document.head;
-                var m = head ? head.querySelector('meta[name="viewport"]') : null;
-                if (!m) m = document.querySelector('meta[name="viewport"]');
-                cachedMeta = m;
-                return m;
+              var WIDTH = $w;
+              var key = '__lyDesktopViewportState';
+              if (window[key]) { window[key].apply(); return; }
+              var scheduled = false;
+              var head = null;
+              var cachedMetas = null;
+              var attempts = 0;
+              function target(){
+                var screenWidth = Number(window.screen && window.screen.width);
+                if (!isFinite(screenWidth) || screenWidth <= 0) screenWidth = 360;
+                var scale = Math.min(1, screenWidth / WIDTH);
+                return 'width=$w, initial-scale=' + scale.toFixed(6) +
+                  ', minimum-scale=0.1, maximum-scale=5, user-scalable=yes';
+              }
+              function viewportNodes(){
+                if (cachedMetas) return cachedMetas;
+                var nodes = document.head ? document.head.querySelectorAll('meta') : [];
+                var result = [];
+                for (var i = 0; i < nodes.length; i++) {
+                  if ((nodes[i].getAttribute('name') || '').toLowerCase() === 'viewport') result.push(nodes[i]);
+                }
+                cachedMetas = result;
+                return result;
               }
               function apply(){
+                scheduled = false;
                 try {
-                  var doc = document;
-                  if (!doc || !doc.documentElement) return false;
-                  var meta = findMeta();
-                  if (meta) {
-                    if (meta.getAttribute('content') !== TARGET) meta.setAttribute('content', TARGET);
-                    return true;
+                  var nextHead = document.head;
+                  if (!nextHead) return false;
+                  if (head !== nextHead) {
+                    head = nextHead;
+                    cachedMetas = null;
+                    headObserver.disconnect();
+                    headObserver.observe(head, {childList:true, subtree:true, attributes:true, attributeFilter:['content','name']});
                   }
-                  var head = doc.head || doc.getElementsByTagName('head')[0];
-                  if (!head) return false;
-                  var m = doc.createElement('meta');
-                  m.setAttribute('name', 'viewport');
-                  m.setAttribute('content', TARGET);
-                  head.appendChild(m);
-                  cachedMeta = m;
+                  var metas = viewportNodes();
+                  if (!metas.length) {
+                    var meta = document.createElement('meta');
+                    meta.setAttribute('name', 'viewport');
+                    head.appendChild(meta);
+                    metas.push(meta);
+                  }
+                  var TARGET = target();
+                  for (var i = 0; i < metas.length; i++) {
+                    var meta = metas[i];
+                    if (meta.getAttribute('content') !== TARGET) meta.setAttribute('content', TARGET);
+                  }
                   return true;
                 } catch (e) { return false; }
               }
+              function schedule(records){
+                if (!records || !records.length) cachedMetas = null;
+                else for (var i = 0; i < records.length; i++) {
+                  if (records[i].type === 'childList' || records[i].attributeName === 'name') cachedMetas = null;
+                }
+                if (scheduled) return;
+                scheduled = true;
+                Promise.resolve().then(apply);
+              }
+              var headObserver = new MutationObserver(schedule);
+              var rootObserver = new MutationObserver(schedule);
               function ensure(){
-                if (apply()) return;
-                setTimeout(ensure, 20);
+                if (document.documentElement) {
+                  rootObserver.observe(document.documentElement, {childList:true});
+                }
+                if (!apply() && ++attempts < 200) setTimeout(ensure, 20);
               }
+              window[key] = {apply:apply};
               ensure();
-              function watch(){
-                try {
-                  if (!document.documentElement) { setTimeout(watch, 20); return; }
-                  if (window.__lyDesktopViewportObs) return;
-                  var head = document.head;
-                  var obs = new MutationObserver(function(){
-                    if (!head) {
-                      var h = document.head;
-                      if (h) { head = h; obs.disconnect(); obs.observe(head, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']}); }
-                    }
-                    apply();
-                  });
-                  if (head) obs.observe(head, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']});
-                  else obs.observe(document.documentElement, {childList: true});
-                  window.__lyDesktopViewportObs = obs;
-                } catch (e) {}
-              }
-              watch();
               document.addEventListener('DOMContentLoaded', apply);
+              window.addEventListener('orientationchange', schedule);
             })()
         """.trimIndent()
     }

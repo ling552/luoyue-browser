@@ -157,18 +157,19 @@ class Release0323Test {
         assertFalse("隐身标签不记主机名", incognito.readText().contains("secret.test"))
     }
 
-    // ---------- 视口脚本：只监听 head、缓存 meta 节点 ----------
+    // ---------- 视口脚本：只监听 head，缓存全部 viewport 节点 ----------
 
-    @Test fun desktopViewportScriptObservesHeadOnlyAndCachesMeta() {
+    @Test fun desktopViewportScriptScopesObserversAndCachesAllViewportNodes() {
         val js = DesktopModeApplier.desktopViewportScript()
         assertTrue(js.contains("width=1280"))
         assertTrue(js.contains("MutationObserver"))
         assertTrue(js.contains("setAttribute('content', TARGET)"))
-        assertFalse("不再每次全文档 querySelectorAll", js.contains("querySelectorAll"))
-        assertTrue("meta 节点引用缓存起来", js.contains("cachedMeta"))
-        assertTrue("缓存失效时才重新查", js.contains("isConnected"))
-        assertTrue("只监听 head", js.contains("obs.observe(head,"))
-        assertFalse("不再整文档 subtree 监听", js.contains("obs.observe(document.documentElement, {childList: true, subtree: true"))
-        assertTrue("head 未解析出时只监听 documentElement 的 childList，等 head 出现再切到 head", js.contains("obs.observe(document.documentElement, {childList: true})"))
+        assertFalse("不扫描整份文档", js.contains("document.querySelectorAll"))
+        assertTrue("缓存全部声明而非只缓存第一个", js.contains("if (cachedMetas) return cachedMetas"))
+        assertTrue("新增/重命名声明会使缓存失效", js.contains("records[i].attributeName === 'name'"))
+        assertTrue("属性/子树观察只限 head", js.contains("headObserver.observe(head,"))
+        assertTrue("根节点只监听 head 替换，不监听整页子树", js.contains("rootObserver.observe(document.documentElement, {childList:true})"))
+        assertFalse(js.contains("observe(document.documentElement, {childList:true, subtree:true"))
+        assertTrue("重复注入只重用当前文档实例", js.contains("window[key].apply(); return"))
     }
 }

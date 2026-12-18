@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -296,6 +297,8 @@ fun BrowserScreen(
 
     val settingsStore = remember { SettingsStore.get(context) }
     val settings by settingsStore.state.collectAsState()
+    // 0.3.27：只在策略真正变化时重载当前页，避免首帧 LaunchedEffect 触发无谓 reload。
+    var lastDesktopPolicy by remember { mutableStateOf(settings.desktopModePolicy) }
     var sessionQuickEngine by remember(isIncognito) { mutableStateOf<com.seleneling.browser.settings.SearchEngine?>(null) }
     val activeSearchEngine = sessionQuickEngine ?: settings.searchEngine
     val activeSearchTemplate = when {
@@ -2290,6 +2293,15 @@ fun BrowserScreen(
         val prefs = WebContentPrefs(settings.nightMode, settings.noImages, settings.textZoom)
         tabs.forEach { t -> t.webView?.let { WebContentPrefsApplier.apply(it, prefs) } }
     }
+    // 0.3.27：电脑模式策略（按站点/始终电脑版）改了要立即作用当前页，不能等下一次导航。
+    LaunchedEffect(settings.desktopModePolicy) {
+        val previous = lastDesktopPolicy
+        lastDesktopPolicy = settings.desktopModePolicy
+        if (previous == settings.desktopModePolicy) return@LaunchedEffect
+        val t = activeTab()
+        t.webView?.let { applyIdentity(t, it, it.url) }
+        if (t.hasPage && !t.showHome) reloadIn(t)
+    }
     // 主屏快捷方式 / 外部链接：新开一个标签打开
     LaunchedEffect(openUrlRequest) {
         val url = openUrlRequest ?: return@LaunchedEffect
@@ -2669,7 +2681,7 @@ fun BrowserScreen(
                                             frame.removeView(veil)
                                             if (tab.navCover.covering) tab.navCover = tab.navCover.onStop()
                                         }
-                                    }, com.seleneling.browser.tab.NavCover.TIMEOUT_MS + 500L)
+                                    }, com.seleneling.browser.tab.NavCover.REVEAL_FALLBACK_MS)
                                 } else {
                                     view.visibility = if (webVisible) View.VISIBLE else View.INVISIBLE
                                 }
@@ -3447,6 +3459,8 @@ fun BrowserScreen(
                 Sheet.TEXT_SIZE -> TextSizeSheet(
                     zoom = settings.textZoom,
                     onZoom = { z -> settingsStore.update { it.copy(textZoom = TextZoom.clamp(z)) } },
+                    onPageZoomOut = { tab.webView?.zoomOut() },
+                    onPageZoomIn = { tab.webView?.zoomIn() },
                     onDismiss = { sheet = null },
                 )
                 Sheet.SHIELD -> LyBottomSheet(title = "拦截明细", onDismiss = { sheet = null }) {
@@ -3713,7 +3727,13 @@ private fun ConfirmDialog(
 /** 菜单「文字大小」：底部弹层滑块 50%–200%（步进 10%），实时作用到所有标签，持久化。 */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun TextSizeSheet(zoom: Int, onZoom: (Int) -> Unit, onDismiss: () -> Unit) {
+internal fun TextSizeSheet(
+    zoom: Int,
+    onZoom: (Int) -> Unit,
+    onPageZoomOut: () -> Unit,
+    onPageZoomIn: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     LyBottomSheet(title = "文字大小", onDismiss = onDismiss, trailing = "$zoom%") {
         Text(
             "落月浏览器 · 预览文字大小", color = com.seleneling.browser.ui.theme.LyText,
@@ -3737,6 +3757,27 @@ private fun TextSizeSheet(zoom: Int, onZoom: (Int) -> Unit, onDismiss: () -> Uni
         }
         TextButton(onClick = { onZoom(TextZoom.DEFAULT) }, enabled = zoom != TextZoom.DEFAULT, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text("恢复默认 100%")
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "页面缩放", color = com.seleneling.browser.ui.theme.LyText,
+            fontSize = 14.sp, modifier = Modifier.padding(start = 6.dp),
+        )
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onPageZoomOut, modifier = Modifier.testTag("page-zoom-out")) {
+                Text("− 缩小")
+            }
+            Text(
+                "双指也可缩放", color = com.seleneling.browser.ui.theme.LyTextSecondary,
+                fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp),
+            )
+            TextButton(onClick = onPageZoomIn, modifier = Modifier.testTag("page-zoom-in")) {
+                Text("+ 放大")
+            }
         }
     }
 }
