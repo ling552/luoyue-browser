@@ -22,6 +22,23 @@ class TranslateStore internal constructor(
         refresh()
     }
 
+    /** 0.3.27：并发上限持久化；越界值按 1–8 收敛。 */
+    fun setConcurrency(value: Int) {
+        prefs.edit().putInt(K_CONCURRENCY, TranslateLimits.clampConcurrency(value)).apply()
+        refresh()
+    }
+
+    /** 0.3.27：只接受免费引擎或当前有 Key 的 AI 供应商；顺序即回退顺序，最多 3 个。 */
+    fun setFallbackEngines(ids: List<String>) {
+        val cfg = current
+        val allowed = (FreeTranslateEngine.entries.map { it.id } +
+            cfg.providers.filter { cfg.hasKey(it.id) }.map { it.id }).toSet()
+        val clean = ids.filter { it in allowed && it != cfg.activeEngineId }
+            .distinct().take(TranslateLimits.MAX_FALLBACKS)
+        prefs.edit().putString(K_FALLBACK, JSONArray(clean).toString()).apply()
+        refresh()
+    }
+
     fun setDisplayMode(mode: TranslateDisplayMode) {
         prefs.edit().putString(K_MODE, mode.name).apply()
         refresh()
@@ -169,6 +186,20 @@ class TranslateStore internal constructor(
         val activeValid = FreeTranslateEngine.byId(savedActive) != null ||
             (allProviders.any { it.id == savedActive } && savedActive in configured)
         val active = if (activeValid) savedActive else FreeTranslateEngine.GOOGLE.id
+        val allowedFallback = (FreeTranslateEngine.entries.map { it.id } +
+            allProviders.filter { it.id in configured }.map { it.id }).toSet()
+        val fallback = runCatching {
+            val arr = JSONArray(prefs.getString(K_FALLBACK, "[]"))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i)
+                    if (id in allowedFallback && id != active && id !in this) add(id)
+                }
+            }.take(TranslateLimits.MAX_FALLBACKS)
+        }.getOrDefault(emptyList())
+        val concurrency = TranslateLimits.clampConcurrency(
+            prefs.getInt(K_CONCURRENCY, TranslateLimits.DEFAULT_CONCURRENCY),
+        )
         val mode = TranslateDisplayMode.entries.firstOrNull { it.name == prefs.getString(K_MODE, null) }
             ?: TranslateDisplayMode.BILINGUAL
         val lang = TranslateTargetLang.fromName(prefs.getString(K_LANG, null))
@@ -191,6 +222,8 @@ class TranslateStore internal constructor(
             myMemoryEmail = myMemoryEmail,
             providers = allProviders,
             configuredKeyIds = configured,
+            concurrency = concurrency,
+            fallbackEngineIds = fallback,
         )
     }
 
@@ -266,6 +299,8 @@ class TranslateStore internal constructor(
         private const val K_AUTO_TRANSLATE_DYNAMIC = "auto_translate_dynamic"
         private const val K_REMEMBER_SITE_TRANSLATIONS = "remember_site_translations"
         private const val K_MYMEMORY_EMAIL = "mymemory_email"
+        private const val K_CONCURRENCY = "translation_concurrency"
+        private const val K_FALLBACK = "fallback_engines"
         private const val K_OVERRIDES = "preset_overrides"
         private const val K_CUSTOM = "custom_providers"
 

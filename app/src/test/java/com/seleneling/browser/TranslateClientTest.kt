@@ -373,6 +373,105 @@ class TranslateClientTest {
     }
 
     @Test
+    fun myMemory_concurrencyHonorsUserSetting() {
+        val transport = FakeTransport { url, _, _ ->
+            Thread.sleep(60)
+            val q = qParams(url).firstOrNull().orEmpty()
+            TranslateHttpResponse(200, myMemoryResponse("译：$q"))
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val res = client.translateBatch(
+            List(8) { "text-$it" },
+            myMemoryConfig().copy(concurrency = 2),
+            null,
+        )
+        assertTrue(res is TranslateResult.Success)
+        assertEquals("2 路设置应限制并发", 2, transport.maxInFlight.get())
+    }
+
+    @Test
+    fun fallbackToMyMemoryWhenGoogleFails() {
+        val transport = FakeTransport { url, _, _ ->
+            when {
+                url.contains("translate.googleapis.com") || url.contains("clients5.google.com") ->
+                    TranslateHttpResponse(500, "google down")
+                url.contains("mymemory.translated.net") -> {
+                    val q = qParams(url).firstOrNull().orEmpty()
+                    TranslateHttpResponse(200, myMemoryResponse("备用：$q"))
+                }
+                else -> TranslateHttpResponse(404, "unknown")
+            }
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val cfg = googleConfig().copy(fallbackEngineIds = listOf(FreeTranslateEngine.MYMEMORY.id))
+        val res = client.translateBatch(listOf("Hello", "World"), cfg, null)
+        assertTrue("主引擎失败后应使用备用免费引擎", res is TranslateResult.Success)
+        assertEquals(
+            listOf("备用：Hello", "备用：World"),
+            (res as TranslateResult.Success).translations,
+        )
+        assertTrue("确实访问了备用引擎", transport.calls.any { it.contains("mymemory") })
+    }
+
+    @Test
+    fun unconfiguredAiFallbackIsNeverCalled() {
+        val transport = FakeTransport { url, _, _ ->
+            if (url.contains("mymemory")) TranslateHttpResponse(200, myMemoryResponse("no"))
+            else TranslateHttpResponse(500, "down")
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val cfg = googleConfig().copy(fallbackEngineIds = listOf("ai_deepseek"))
+        val res = client.translateBatch(listOf("Hello"), cfg, null, keyProvider = { null })
+        assertTrue(res is TranslateResult.Failure)
+        assertTrue("未配置 Key 的 AI 不应被调用", transport.calls.none { it.contains("deepseek") })
+    }
+
+    @Test
+    fun cancellationStopsFallbackChain() {
+        val transport = FakeTransport { url, _, _ ->
+            if (url.contains("mymemory")) TranslateHttpResponse(200, myMemoryResponse("should-not-run"))
+            else TranslateHttpResponse(500, "down")
+        }
+        val client = TranslateClient(transport, sleeper = { throw InterruptedException("cancelled") })
+        val cfg = googleConfig().copy(fallbackEngineIds = listOf(FreeTranslateEngine.MYMEMORY.id))
+        val res = client.translateBatch(listOf("Hello"), cfg, null)
+        try {
+            assertTrue(res is TranslateResult.Failure)
+            assertTrue((res as TranslateResult.Failure).message.contains("取消"))
+            assertTrue("取消后不得继续调用备用供应商", transport.calls.none { it.contains("mymemory") })
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test
+    fun configuredAiFallbackUsesProvidedKey() {
+        val provider = AiProviderConfig("fake_ai", "Fake AI", "https://fake.test/v1", "fake-model")
+        val transport = FakeTransport { url, _, _ ->
+            when {
+                url.contains("fake.test") -> {
+                    val content = JSONArray().put("AI：Hello").toString()
+                    val resp = JSONObject().put(
+                        "choices",
+                        JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))),
+                    )
+                    TranslateHttpResponse(200, resp.toString())
+                }
+                else -> TranslateHttpResponse(500, "google down")
+            }
+        }
+        val client = TranslateClient(transport, sleeper = {})
+        val cfg = googleConfig().copy(
+            fallbackEngineIds = listOf(provider.id),
+            providers = listOf(provider),
+            configuredKeyIds = setOf(provider.id),
+        )
+        val res = client.translateBatch(listOf("Hello"), cfg, null, keyProvider = { "sk-test" })
+        assertTrue(res is TranslateResult.Success)
+        assertEquals(listOf("AI：Hello"), (res as TranslateResult.Success).translations)
+    }
+
+    @Test
     fun myMemory_failureIsolation() {
         val transport = FakeTransport { url, _, _ ->
             val q = qParams(url).firstOrNull().orEmpty()

@@ -178,6 +178,15 @@ data class AiProviderConfig(
         }.getOrDefault(baseUrl.trim())
 }
 
+/** 0.3.27：翻译并发与多供应商回退的边界。 */
+object TranslateLimits {
+    const val MIN_CONCURRENCY = 1
+    const val MAX_CONCURRENCY = 8
+    const val DEFAULT_CONCURRENCY = 4
+    const val MAX_FALLBACKS = 3
+    fun clampConcurrency(value: Int): Int = value.coerceIn(MIN_CONCURRENCY, MAX_CONCURRENCY)
+}
+
 /** 内置常用 AI 供应商模板（预填 Base URL 与推荐模型，用户只需填 API Key）。 */
 object PresetAiProviders {
     val ALL: List<AiProviderConfig> = listOf(
@@ -212,6 +221,10 @@ data class TranslateConfig(
     val myMemoryEmail: String? = null,
     val providers: List<AiProviderConfig> = PresetAiProviders.ALL,
     val configuredKeyIds: Set<String> = emptySet(),
+    /** 0.3.27：单批次内部并发上限（1–8），仅影响客户端请求拆分。 */
+    val concurrency: Int = TranslateLimits.DEFAULT_CONCURRENCY,
+    /** 0.3.27：主引擎失败后按顺序尝试的引擎 id；只包含免费引擎或已配置 Key 的 AI。 */
+    val fallbackEngineIds: List<String> = emptyList(),
 ) {
     fun effectiveMarkPalette(): MarkCssPalette = TranslateMarkColor.resolve(accentColor, customMarkColorHex)
 
@@ -224,6 +237,14 @@ data class TranslateConfig(
     fun activeAiProvider(): AiProviderConfig? = providers.firstOrNull { it.id == activeEngineId }
     fun activeFreeEngine(): FreeTranslateEngine? = FreeTranslateEngine.byId(activeEngineId)
     fun hasKey(providerId: String): Boolean = providerId in configuredKeyIds
+
+    /** 可用于回退的引擎：免费引擎，或有 Key 的 AI 供应商；不含当前主引擎。 */
+    fun availableFallbackEngineIds(): List<String> = buildList {
+        FreeTranslateEngine.entries.forEach { add(it.id) }
+        providers.filter { hasKey(it.id) }.forEach { add(it.id) }
+    }.filter { it != activeEngineId }.distinct().take(TranslateLimits.MAX_FALLBACKS)
+
+    fun effectiveConcurrency(): Int = TranslateLimits.clampConcurrency(concurrency)
 }
 
 /** 0.3.23：MyMemory 邮箱格式校验（仅作格式检查，空白表示不填）。 */

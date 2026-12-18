@@ -58,6 +58,7 @@ import com.seleneling.browser.translate.TranslateAccentColor
 import com.seleneling.browser.translate.TranslateMarkColor
 import com.seleneling.browser.translate.TranslateTargetLang
 import com.seleneling.browser.translate.TranslateTextStyle
+import com.seleneling.browser.translate.TranslateLimits
 import com.seleneling.browser.translate.TranslateUrlPolicy
 import com.seleneling.browser.translate.UrlValidation
 import com.seleneling.browser.ui.components.FullPage
@@ -99,6 +100,8 @@ fun TranslateSettingsScreen(
     onChangeAutoTranslateDynamic: (Boolean) -> Unit = {},
     onChangeRememberSiteTranslations: (Boolean) -> Unit = {},
     onChangeMyMemoryEmail: (String) -> Unit = {},
+    onChangeConcurrency: (Int) -> Unit = {},
+    onChangeFallbackEngines: (List<String>) -> Unit = {},
     memoryStats: Pair<Int, Int> = 0 to 0,
     onClearMemory: () -> Unit = {},
     onSavePreset: (providerId: String, baseUrl: String, model: String, apiKey: String?) -> Boolean,
@@ -336,6 +339,61 @@ fun TranslateSettingsScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                }
+            }
+
+            SectionLabel("翻译并发与多供应商回退")
+            SettingsCard(Modifier.padding(top = 8.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("单批次并发", color = LyText, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text("${config.effectiveConcurrency()} 路", color = LyAccent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    androidx.compose.material3.Slider(
+                        value = config.effectiveConcurrency().toFloat(),
+                        onValueChange = { onChangeConcurrency(Math.round(it)) },
+                        valueRange = TranslateLimits.MIN_CONCURRENCY.toFloat()..TranslateLimits.MAX_CONCURRENCY.toFloat(),
+                        steps = TranslateLimits.MAX_CONCURRENCY - TranslateLimits.MIN_CONCURRENCY - 1,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "越高越快，但可能触发服务商限流；默认 ${TranslateLimits.DEFAULT_CONCURRENCY} 路。只影响本地请求拆分，不绕过供应商额度。",
+                        color = LyTextSecondary, fontSize = 12.sp,
+                    )
+                }
+                SettingsDivider()
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text("主引擎失败后按顺序回退（最多 ${TranslateLimits.MAX_FALLBACKS} 个）", color = LyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("只显示免费引擎和已配置 Key 的 AI；未配置的服务不会被调用。", color = LyTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                }
+                val fallbackCandidates = buildList {
+                    FreeTranslateEngine.entries.forEach { add(it.id to it.label) }
+                    config.providers.filter { config.hasKey(it.id) }.forEach { add(it.id to it.name) }
+                }.filter { it.first != config.activeEngineId }
+                fallbackCandidates.forEachIndexed { idx, (id, label) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            val checked = id in config.fallbackEngineIds
+                            val next = if (checked) config.fallbackEngineIds - id
+                            else (config.fallbackEngineIds + id).distinct().take(TranslateLimits.MAX_FALLBACKS)
+                            onChangeFallbackEngines(next)
+                        }.padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = id in config.fallbackEngineIds,
+                            onCheckedChange = { checked ->
+                                val next = if (checked) (config.fallbackEngineIds + id).distinct().take(TranslateLimits.MAX_FALLBACKS)
+                                else config.fallbackEngineIds - id
+                                onChangeFallbackEngines(next)
+                            },
+                        )
+                        Text(label, color = LyText, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (id in config.fallbackEngineIds) Text(
+                            "${config.fallbackEngineIds.indexOf(id) + 1}", color = LyAccent, fontSize = 12.sp,
+                        )
+                    }
+                    if (idx < fallbackCandidates.lastIndex) SettingsDivider()
                 }
             }
 
