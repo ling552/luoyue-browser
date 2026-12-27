@@ -477,7 +477,8 @@ class Release032Test {
 
     /** 「取消」是主题蓝文字：渲染下载列表，取「取消」文字像素里最饱和的颜色应接近 #245BC6。 */
     @Test fun downloadList_cancelIsBlue() {
-        val running = DownloadItem("r", "https://x.test/a", "a.apk", null, totalBytes = 100, downloadedBytes = 40, status = DownloadStatus.RUNNING, createdAtEpochMs = 0)
+        // 系统下载（systemDownloadId != null）没有暂停入口，行内动作仍是「取消」。
+        val running = DownloadItem("r", "https://x.test/a", "a.apk", null, totalBytes = 100, downloadedBytes = 40, status = DownloadStatus.RUNNING, systemDownloadId = 1L, createdAtEpochMs = 0)
         rule.setContent { LuoyueTheme { com.seleneling.browser.ui.pages.DownloadsPage(listOf(running), {}, autoRefresh = false) } }
         val img = rule.onRoot().captureToImage().toPixelMap()
         val b = rule.onNodeWithText("取消").fetchSemanticsNode().boundsInRoot
