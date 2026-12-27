@@ -27,7 +27,7 @@ interface DownloadTarget {
 }
 
 /** 响应信息：总大小（未知 = -1）、类型、服务器给的 Content-Disposition。 */
-data class DownloadResponse(val totalBytes: Long, val contentType: String?, val contentDisposition: String?, val finalUrl: String, val resumed: Boolean = false, val startOffset: Long = 0L)
+data class DownloadResponse(val totalBytes: Long, val contentType: String?, val contentDisposition: String?, val finalUrl: String, val resumed: Boolean = false, val startOffset: Long = 0L, val entityTag: String? = null, val lastModified: String? = null)
 
 sealed class DownloadOutcome {
     data class Success(val bytes: Long, val uri: String, val fileName: String) : DownloadOutcome()
@@ -54,19 +54,34 @@ object DownloadEngine {
         cancelled: () -> Boolean = { false },
         cookieFor: ((String) -> String?)? = null,
         resumeFrom: Long = 0L,
+        entityTag: String? = null,
+        lastModified: String? = null,
+        onConnection: ((HttpURLConnection?) -> Unit)? = null,
     ): DownloadOutcome {
         var current = url
         var hops = 0
+        var activeResumeFrom = resumeFrom.coerceAtLeast(0L)
+        var rangeFallbackUsed = false
+        val expectedEntityTag = entityTag?.takeIf { it.isNotBlank() && !it.startsWith("W/", ignoreCase = true) }
+        val expectedLastModified = lastModified?.takeIf { it.isNotBlank() }
+        val expectedValidator = expectedEntityTag ?: expectedLastModified
         try {
             while (true) {
                 if (cancelled()) return DownloadOutcome.Cancelled
                 val conn = URL(current).openConnection() as HttpURLConnection
+                onConnection?.invoke(conn)
                 conn.instanceFollowRedirects = false
                 conn.connectTimeout = 20_000
                 conn.readTimeout = 30_000
                 val hop = hopHeaders(headers, url, current, hops, cookieFor)
                 hop.toMap().forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                if (resumeFrom > 0L && hops == 0) conn.setRequestProperty("Range", "bytes=$resumeFrom-")
+                // Keep byte offsets tied to the stored representation (avoid transparent compression).
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                if (activeResumeFrom > 0L) {
+                    // Keep Range on redirect hops too: the final resource is what we are resuming.
+                    conn.setRequestProperty("Range", "bytes=$activeResumeFrom-")
+                    expectedValidator?.let { conn.setRequestProperty("If-Range", it) }
+                }
                 try {
                     val code = conn.responseCode
                     val location = conn.getHeaderField("Location")
@@ -78,17 +93,48 @@ object DownloadEngine {
                         }
                         continue
                     }
+                    if (code == 416 && activeResumeFrom > 0L && !rangeFallbackUsed) {
+                        // Range no longer valid (e.g. remote object was replaced). Retry once from zero.
+                        rangeFallbackUsed = true
+                        activeResumeFrom = 0L
+                        continue
+                    }
                     if (code !in 200..299) return DownloadOutcome.Failed(httpReason(code, conn.responseMessage), code)
-                    val resumed = resumeFrom > 0L && code == 206
-                    val rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
-                    val length = conn.getHeaderField("Content-Length")?.toLongOrNull()?.takeIf { it >= 0 } ?: -1L
+                    // 206 is only safe to append when the returned range starts at the saved offset,
+                    // reaches the resource end, and agrees with Content-Length when it is present.
+                    val responseRange = conn.getHeaderField("Content-Range")
+                    val responseLength = conn.getHeaderField("Content-Length")?.toLongOrNull()?.takeIf { it >= 0 }
+                    val resumed = activeResumeFrom > 0L && code == 206 &&
+                        isResumeRange(responseRange, activeResumeFrom, responseLength)
+                    if (activeResumeFrom > 0L && code == 206 && !resumed && !rangeFallbackUsed) {
+                        // A malformed/misaligned 206 is not appended; retry once from byte zero.
+                        rangeFallbackUsed = true
+                        activeResumeFrom = 0L
+                        continue
+                    }
+                    if (code == 206 && !resumed) return DownloadOutcome.Failed("服务器返回的续传范围无效", code)
+                    // A 206 is not trusted unless the exact validator used for If-Range is returned.
+                    val respTag = conn.getHeaderField("ETag")
+                    val respModified = conn.getHeaderField("Last-Modified")
+                    val actualValidator = if (expectedEntityTag != null) respTag else respModified
+                    val validatorMismatch = resumed && !expectedValidator.isNullOrBlank() && actualValidator != expectedValidator
+                    if (validatorMismatch) {
+                        if (!rangeFallbackUsed) {
+                            rangeFallbackUsed = true
+                            activeResumeFrom = 0L
+                            continue
+                        }
+                        return DownloadOutcome.Failed("服务器续传校验信息不匹配，已阻止拼接损坏文件", code)
+                    }
+                    val rangeTotal = parseContentRangeTotal(responseRange)
+                    val length = responseLength ?: -1L
                     val total = when {
                         resumed && rangeTotal != null -> rangeTotal
-                        resumed -> if (length >= 0) length + resumeFrom else -1L
+                        resumed -> if (length >= 0) length + activeResumeFrom else -1L
                         else -> length
                     }
-                    val start = if (resumed) resumeFrom else 0L
-                    val response = DownloadResponse(total, conn.contentType, conn.getHeaderField("Content-Disposition"), current, resumed, start)
+                    val start = if (resumed) activeResumeFrom else 0L
+                    val response = DownloadResponse(total, conn.contentType, conn.getHeaderField("Content-Disposition"), current, resumed, start, conn.getHeaderField("ETag"), conn.getHeaderField("Last-Modified"))
                     val target = openTarget(response)
                     var read = start
                     try {
@@ -105,7 +151,11 @@ object DownloadEngine {
                                 }
                             }
                         }
-                        if (total >= 0 && read < total) {
+                        if (cancelled()) {
+                            target.abort()
+                            return DownloadOutcome.Cancelled
+                        }
+                        if (total >= 0 && read != total) {
                             target.abort()
                             return DownloadOutcome.Failed("连接中断：只收到 ${DownloadPresentation.formatBytes(read)} / ${DownloadPresentation.formatBytes(total)}")
                         }
@@ -116,11 +166,12 @@ object DownloadEngine {
                         throw e
                     }
                 } finally {
+                    onConnection?.invoke(null)
                     conn.disconnect()
                 }
             }
         } catch (e: IOException) {
-            return DownloadOutcome.Failed(describe(e))
+            return if (cancelled()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(describe(e))
         } catch (e: SecurityException) {
             return DownloadOutcome.Failed("没有写入权限：${e.message ?: "存储被拒绝"}")
         } catch (e: IllegalArgumentException) {
@@ -128,13 +179,30 @@ object DownloadEngine {
         }
     }
 
-    /** Content-Range: bytes 0-99/100 → 100；无法解析则 null。 */
-    fun parseContentRangeTotal(header: String?): Long? {
-        val h = header?.trim() ?: return null
-        val slash = h.lastIndexOf('/')
-        if (slash < 0) return null
-        return h.substring(slash + 1).toLongOrNull()?.takeIf { it >= 0 }
+    /** 206 续传必须与请求偏移对齐，并且响应范围完整到资源末尾。 */
+    fun isResumeRange(header: String?, expectedStart: Long, contentLength: Long? = null): Boolean {
+        if (expectedStart <= 0L) return false
+        val match = CONTENT_RANGE.matchEntire(header?.trim().orEmpty()) ?: return false
+        val start = match.groupValues[1].toLongOrNull() ?: return false
+        val end = match.groupValues[2].toLongOrNull() ?: return false
+        val total = match.groupValues[3].takeUnless { it == "*" }?.toLongOrNull()
+        if (start != expectedStart || end < start) return false
+        if (end == Long.MAX_VALUE) return false
+        if (total == null || total <= end || end != total - 1L) return false
+        val rangeLength = end - start + 1L
+        if (contentLength != null && contentLength >= 0L && contentLength != rangeLength) return false
+        return true
     }
+
+    private val CONTENT_RANGE = Regex("""(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$""")
+
+    /** Content-Range: bytes 0-99/100 → 0（起点）；无法解析则 null。 */
+    fun parseContentRangeStart(header: String?): Long? =
+        CONTENT_RANGE.matchEntire(header?.trim().orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+
+    fun parseContentRangeTotal(header: String?): Long? =
+        CONTENT_RANGE.matchEntire(header?.trim().orEmpty())?.groupValues?.get(3)
+            ?.takeUnless { it == "*" }?.toLongOrNull()?.takeIf { it >= 0L }
 
     /**
      * 0.3.3：每一跳的请求头。第一跳用 [headers]；之后：
@@ -169,6 +237,45 @@ object DownloadEngine {
         is javax.net.ssl.SSLException -> "安全连接失败（${e.javaClass.simpleName}：${e.message ?: "SSL"}）"
         else -> "${e.javaClass.simpleName}：${e.message ?: "读写失败"}"
     }
+}
+
+
+/** Stable, private partial-file target. A completed file is copied into the configured destination. */
+class StagedFileDownloadTarget(
+    private val partialFile: File,
+    private val destination: () -> DownloadTarget,
+    private val resumeFrom: Long = 0L,
+) : DownloadTarget {
+    private var opened = false
+    private var publishedUri: String? = null
+    override val output: OutputStream by lazy {
+        opened = true
+        partialFile.parentFile?.mkdirs()
+        if (resumeFrom > 0L) {
+            if (!partialFile.isFile || partialFile.length() < resumeFrom) {
+                throw IOException("部分下载文件长度不足，无法安全续传")
+            }
+            if (partialFile.length() > resumeFrom) java.io.RandomAccessFile(partialFile, "rw").use { it.setLength(resumeFrom) }
+            java.io.FileOutputStream(partialFile, true).buffered(256 * 1024)
+        } else java.io.FileOutputStream(partialFile, false).buffered(256 * 1024)
+    }
+    override val uri: String get() = publishedUri ?: partialFile.toURI().toString()
+    override fun commit(): String {
+        if (opened) output.close()
+        val target = destination()
+        try {
+            partialFile.inputStream().buffered().use { input -> target.output.use { output -> input.copyTo(output, 256 * 1024) } }
+            val name = target.commit()
+            publishedUri = target.uri
+            partialFile.delete()
+            return name
+        } catch (e: Exception) {
+            target.abort()
+            throw e
+        }
+    }
+    override fun abort() { if (opened) runCatching { output.close() } }
+    fun discard() { abort(); partialFile.delete() }
 }
 
 /** 写到普通文件（Android 8–9 的公共下载目录 / 兜底的应用专属目录 / 单测）。 */

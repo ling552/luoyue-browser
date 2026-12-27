@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.Dp
 import com.seleneling.browser.ui.components.UNDO_DURATION_MS
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -89,13 +92,16 @@ import com.seleneling.browser.data.HistoryGrouping
 import com.seleneling.browser.data.PinyinMatcher
 import com.seleneling.browser.data.ReadingListItem
 import com.seleneling.browser.data.SuggestionEngine
+import com.seleneling.browser.download.DownloadActions
 import com.seleneling.browser.download.DownloadDates
 import com.seleneling.browser.download.DownloadIcons
 import com.seleneling.browser.download.DownloadItem
 import com.seleneling.browser.download.DownloadSpeedTracker
 import com.seleneling.browser.download.DownloadSpeeds
 import com.seleneling.browser.download.DownloadPresentation
+import com.seleneling.browser.download.DownloadSheetInfo
 import com.seleneling.browser.download.DownloadStatus
+import com.seleneling.browser.download.DownloadThumbnails
 import com.seleneling.browser.ui.components.EmptyHint
 import com.seleneling.browser.ui.components.SiteIcon
 import com.seleneling.browser.ui.components.floatingBottomInset
@@ -697,6 +703,13 @@ fun DownloadsPage(
     onRetry: (DownloadItem) -> Unit = {},
     /** 0.3.2：取消进行中的下载。 */
     onCancel: (DownloadItem) -> Unit = {},
+    onPause: (DownloadItem) -> Unit = {},
+    onResume: (DownloadItem) -> Unit = {},
+    onRename: (DownloadItem, String) -> Unit = { _, _ -> },
+    onRedownload: (DownloadItem) -> Unit = {},
+    onCopyLink: (DownloadItem) -> Unit = {},
+    onShare: (DownloadItem) -> Unit = {},
+    onDeleteConfirmed: (DownloadItem, Boolean) -> Unit = { item, _ -> onDelete(item.id) },
     nowMs: Long = System.currentTimeMillis(),
     timeZone: TimeZone = TimeZone.getDefault(),
 ) {
@@ -712,6 +725,9 @@ fun DownloadsPage(
         }
     }
     val totalSpeed = DownloadSpeedTracker.totalBytesPerSec(items)
+    var menuItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var renameItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var deleteItem by remember { mutableStateOf<DownloadItem?>(null) }
     LibraryPage(
         title = "下载",
         onBack = onBack,
@@ -747,7 +763,7 @@ fun DownloadsPage(
                             )
                         }
                         itemsIndexed(group.items, key = { _, item -> item.id }) { index, item ->
-                            SwipeDeleteRow(onDelete = { onDelete(item.id) }) {
+                            SwipeDeleteRow(onDelete = { deleteItem = item }) {
                                 DownloadRow(
                                     item = item,
                                     speed = DownloadSpeedTracker.view(item, items),
@@ -756,6 +772,9 @@ fun DownloadsPage(
                                     onOpen = { onOpenFile(item) },
                                     onRetry = { onRetry(item) },
                                     onCancel = { onCancel(item) },
+                                    onLongPress = { menuItem = item },
+                                    onPause = { onPause(item) },
+                                    onResume = { onResume(item) },
                                 )
                             }
                         }
@@ -763,6 +782,88 @@ fun DownloadsPage(
                 }
             }
         }
+    }
+    menuItem?.let { item ->
+        DownloadActionSheet(
+            item = item,
+            onDismiss = { menuItem = null },
+            onOpen = { menuItem = null; onOpenFile(item) },
+            onRename = { menuItem = null; renameItem = item },
+            onRedownload = { menuItem = null; onRedownload(item) },
+            onCopyLink = { menuItem = null; onCopyLink(item) },
+            onShare = { menuItem = null; onShare(item) },
+            onPause = { menuItem = null; onPause(item) },
+            onResume = { menuItem = null; onResume(item) },
+            onCancel = { menuItem = null; onCancel(item) },
+            onDelete = { menuItem = null; deleteItem = item },
+        )
+    }
+    renameItem?.let { item ->
+        var value by remember(item.id) { mutableStateOf(item.fileName) }
+        AlertDialog(
+            onDismissRequest = { renameItem = null },
+            title = { Text("重命名下载") },
+            text = { OutlinedTextField(value = value, onValueChange = { value = it }, singleLine = true, label = { Text("文件名") }) },
+            confirmButton = { TextButton(onClick = { onRename(item, value); renameItem = null }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { renameItem = null }) { Text("取消") } },
+        )
+    }
+    deleteItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteItem = null },
+            title = { Text("删除下载？") },
+            text = {
+                val active = item.status in setOf(DownloadStatus.RUNNING, DownloadStatus.QUEUED, DownloadStatus.PAUSED)
+                val message = when {
+                    active && item.systemDownloadId == null -> "删除记录会取消任务。是否同时删除已下载的部分文件？"
+                    active -> "是否同时删除本地文件？若选择保留，系统下载可能继续，但记录会从列表移除。"
+                    else -> "是否同步删除本地文件「${item.fileName}」？选择保留文件只会移除下载列表记录。"
+                }
+                Text(message)
+            },
+            confirmButton = { TextButton(onClick = { onDeleteConfirmed(item, true); deleteItem = null }) { Text("删除记录和文件") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { onDeleteConfirmed(item, false); deleteItem = null }) { Text("保留文件") }
+                    TextButton(onClick = { deleteItem = null }) { Text("取消") }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DownloadActionSheet(
+    item: DownloadItem,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onRedownload: () -> Unit,
+    onCopyLink: () -> Unit,
+    onShare: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    LyBottomSheet(title = item.fileName, onDismiss = onDismiss) {
+        val open = DownloadActions.enabled(DownloadActions.Action.OPEN, item)
+        val rename = DownloadActions.enabled(DownloadActions.Action.RENAME, item)
+        val redownload = DownloadActions.enabled(DownloadActions.Action.REDOWNLOAD, item)
+        val copyLink = DownloadActions.enabled(DownloadActions.Action.COPY_LINK, item)
+        val share = DownloadActions.enabled(DownloadActions.Action.SHARE, item)
+        val pause = DownloadActions.enabled(DownloadActions.Action.PAUSE, item)
+        val resume = DownloadActions.enabled(DownloadActions.Action.RESUME, item)
+        val cancel = DownloadActions.enabled(DownloadActions.Action.CANCEL, item)
+        SheetActionRow(LyIcons.File, "打开", enabled = open, onClick = onOpen)
+        SheetActionRow(LyIcons.Rename, "重命名", enabled = rename, onClick = onRename)
+        SheetActionRow(LyIcons.Download, "重新下载", enabled = redownload, onClick = onRedownload)
+        SheetActionRow(LyIcons.Copy, "复制下载链接", enabled = copyLink, onClick = onCopyLink)
+        SheetActionRow(LyIcons.Share, "分享", enabled = share, onClick = onShare)
+        if (pause) SheetActionRow(LyIcons.Close, "暂停下载", onClick = onPause)
+        if (resume) SheetActionRow(LyIcons.Download, "继续下载", onClick = onResume)
+        if (cancel) SheetActionRow(LyIcons.Close, "取消下载", onClick = onCancel)
+        SheetActionRow(LyIcons.Delete, "删除…", tint = DeleteRed, textColor = DeleteRed, onClick = onDelete)
     }
 }
 
@@ -1268,15 +1369,17 @@ internal fun SheetActionRow(
     label: String,
     tint: Color = LyTextSecondary,
     textColor: Color = LyText,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().height(54.dp).clickable(onClick = onClick).padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().height(54.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LyIcon(icon, null, tint, size = 22.dp)
+        val alpha = if (enabled) 1f else 0.38f
+        LyIcon(icon, null, tint.copy(alpha = alpha), size = 22.dp)
         Spacer(Modifier.size(12.dp))
-        Text(label, color = textColor, fontSize = 17.sp)
+        Text(label, color = textColor.copy(alpha = alpha), fontSize = 17.sp)
     }
 }
 
@@ -1346,7 +1449,18 @@ object DownloadRowSpec {
 }
 
 @Composable
-private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> Unit, onRetry: () -> Unit = {}, onCancel: () -> Unit = {}, speed: com.seleneling.browser.download.DownloadSpeedView? = null, subtitle: String? = null) {
+private fun DownloadRow(
+    item: DownloadItem,
+    showDivider: Boolean,
+    onOpen: () -> Unit,
+    onRetry: () -> Unit = {},
+    onCancel: () -> Unit = {},
+    onPause: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onLongPress: () -> Unit = {},
+    speed: com.seleneling.browser.download.DownloadSpeedView? = null,
+    subtitle: String? = null,
+) {
     val progress = DownloadPresentation.progress(item)
     val canOpen = DownloadPresentation.canOpen(item)
     val failed = item.status == DownloadStatus.FAILED
@@ -1359,7 +1473,10 @@ private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> 
         Row(
             Modifier.fillMaxWidth()
                 .heightIn(min = if (active) DownloadRowSpec.HeightWithProgress else DownloadRowSpec.Height)
-                .clickable(enabled = canOpen || fullReason != null) { if (canOpen) onOpen() else expanded = !expanded }
+                .combinedClickable(
+                    onClick = { if (canOpen) onOpen() else if (fullReason != null) expanded = !expanded },
+                    onLongClick = onLongPress,
+                )
                 .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1368,15 +1485,18 @@ private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> 
                     .background(DownloadListColors.tile(com.seleneling.browser.ui.theme.LocalLyPalette.current.isDark, failed)),
                 contentAlignment = Alignment.Center,
             ) {
-                LyIcon(
-                    when (item.status) {
-                        DownloadStatus.FAILED -> LyIcons.Error
-                        // 0.3.20：已完成按文件类型显示对应图标；失败仍优先 Error，进行中仍为下载箭头
-                        DownloadStatus.COMPLETED -> DownloadIcons.icon(item.fileName, item.mimeType)
-                        else -> LyIcons.Download
-                    },
-                    null, DownloadListColors.icon(accent, failed), size = DownloadRowSpec.Icon,
-                )
+                if (item.status == DownloadStatus.COMPLETED && isPreviewDownload(item)) {
+                    DownloadMediaPreview(item, Modifier.fillMaxSize())
+                } else {
+                    LyIcon(
+                        when (item.status) {
+                            DownloadStatus.FAILED -> LyIcons.Error
+                            DownloadStatus.COMPLETED -> DownloadIcons.icon(item.fileName, item.mimeType)
+                            else -> LyIcons.Download
+                        },
+                        null, DownloadListColors.icon(accent, failed), size = DownloadRowSpec.Icon,
+                    )
+                }
             }
             Spacer(Modifier.size(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
@@ -1411,6 +1531,8 @@ private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> 
             val action: Pair<String, () -> Unit>? = when {
                 canOpen -> "打开" to onOpen
                 DownloadPresentation.canRetry(item) -> "重试" to onRetry
+                item.status == DownloadStatus.PAUSED && item.systemDownloadId == null -> "继续" to onResume
+                item.status == DownloadStatus.RUNNING && item.systemDownloadId == null -> "暂停" to onPause
                 active -> "取消" to onCancel
                 else -> null
             }
@@ -1427,6 +1549,72 @@ private fun DownloadRow(item: DownloadItem, showDivider: Boolean, onOpen: () -> 
         if (showDivider) {
             HorizontalDivider(Modifier.padding(start = DownloadRowSpec.TextStart, end = 16.dp), color = LyDivider)
         }
+    }
+}
+
+
+
+private fun isPreviewDownload(item: DownloadItem): Boolean =
+    DownloadSheetInfo.preview(item.fileName, item.mimeType) != DownloadSheetInfo.Preview.NONE
+
+@Composable
+private fun DownloadMediaPreview(item: DownloadItem, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var bitmap by remember(item.id, item.localUri, item.fileName, item.downloadedBytes, item.systemDownloadId) {
+        mutableStateOf(DownloadThumbnails.get(item))
+    }
+    LaunchedEffect(item.id, item.localUri, item.fileName, item.downloadedBytes, item.systemDownloadId) {
+        if (bitmap != null && !bitmap!!.isRecycled) return@LaunchedEffect
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val storedUri = item.localUri?.let(android.net.Uri::parse)
+                val actualUri = if (item.systemDownloadId != null) {
+                    runCatching {
+                        (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager)
+                            .getUriForDownloadedFile(item.systemDownloadId)
+                    }.getOrNull() ?: storedUri ?: return@runCatching null
+                } else storedUri ?: return@runCatching null
+                val isVideo = DownloadSheetInfo.preview(item.fileName, item.mimeType) == DownloadSheetInfo.Preview.VIDEO
+                if (isVideo) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        if (actualUri.scheme == "content") retriever.setDataSource(context, actualUri)
+                        else retriever.setDataSource(actualUri.path ?: return@runCatching null)
+                        if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            retriever.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 128, 128)
+                        } else {
+                            retriever.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?.let { com.seleneling.browser.preview.VideoFrameExtractor.scaleBitmap(it, 128, 128) }
+                        }
+                    } finally { runCatching { retriever.release() } }
+                } else {
+                    val localPath = actualUri.path
+                    if (actualUri.scheme != "content" && localPath == null) return@runCatching null
+                    fun open() = if (actualUri.scheme == "content") context.contentResolver.openInputStream(actualUri)
+                        else java.io.FileInputStream(java.io.File(localPath!!))
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    val opts = android.graphics.BitmapFactory.Options().apply {
+                        inSampleSize = com.seleneling.browser.preview.PreviewDecoder.sampleSize(bounds.outWidth, bounds.outHeight, 128, 128)
+                        inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                    }
+                    open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                }
+            }.getOrNull()
+        }
+        if (loaded != null) DownloadThumbnails.put(item, loaded)
+        bitmap = loaded
+    }
+    val image = bitmap
+    if (image != null && !image.isRecycled) {
+        androidx.compose.foundation.Image(
+            bitmap = image.asImageBitmap(),
+            contentDescription = item.fileName,
+            modifier = modifier,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        )
+    } else {
+        LyIcon(DownloadIcons.icon(item.fileName, item.mimeType), null, LyTextSecondary, size = DownloadRowSpec.Icon)
     }
 }
 

@@ -43,16 +43,40 @@ class InAppDownloader private constructor(private val context: Context) {
     val store = PrefsDownloadStore.get(context)
     private val executor = Executors.newFixedThreadPool(3)
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeConnections = ConcurrentHashMap<String, java.net.HttpURLConnection>()
+    private val pauseIds = ConcurrentHashMap.newKeySet<String>()
+    private val deletePartialOnFinish = ConcurrentHashMap.newKeySet<String>()
+    private val recordLocks = ConcurrentHashMap<String, Any>()
+
+    private fun recordLock(id: String): Any = recordLocks.computeIfAbsent(id) { Any() }
+
+    init {
+        // A process death leaves the private .part file intact. Restore active rows as paused.
+        store.all().filter {
+            it.systemDownloadId == null && (it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.QUEUED)
+        }.forEach { item ->
+            store.upsert(item.copy(status = DownloadStatus.PAUSED, downloadedBytes = DownloadResume.safeOffset(context, item)))
+        }
+    }
     private val _events = MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<DownloadEvent> = _events.asSharedFlow()
 
     /** 正在跑的下载 id（通知 / 前台服务用）。 */
     fun runningIds(): Set<String> = cancelFlags.keys.toSet()
 
+    @Synchronized
     fun enqueue(item: DownloadItem, startOver: Boolean = true) {
-        val offset = if (startOver) 0L else DownloadResume.safeOffset(context, item)
-        val queued = item.copy(status = DownloadStatus.QUEUED, downloadedBytes = offset, failureReason = null, httpStatus = null)
+        // Prevent duplicate workers from writing the same staged file.
+        if (cancelFlags.containsKey(item.id)) return
+        // startOver（新下载 / 重新下载）丢弃旧的 .part 与验证器；续传（继续 / 重试）沿用它们。
+        val base = if (startOver) {
+            DownloadResume.stagedPart(context, item.id).delete()
+            item.copy(entityTag = null, lastModified = null)
+        } else item
+        val offset = if (startOver) 0L else DownloadResume.safeOffset(context, base)
+        val queued = base.copy(status = DownloadStatus.QUEUED, downloadedBytes = offset, failureReason = null, httpStatus = null)
         store.upsert(queued)
+        pauseIds.remove(item.id)
         val flag = AtomicBoolean(false)
         cancelFlags[item.id] = flag
         _events.tryEmit(DownloadEvent.Started(queued))
@@ -60,8 +84,50 @@ class InAppDownloader private constructor(private val context: Context) {
         executor.execute { runJob(queued, flag) }
     }
 
+    fun pause(id: String) {
+        if (cancelFlags.containsKey(id)) {
+            pauseIds += id
+            cancelFlags[id]?.set(true)
+            activeConnections[id]?.disconnect()
+        }
+    }
+
+    fun resume(id: String): DownloadItem? {
+        val item = store.get(id) ?: return null
+        if (item.status == DownloadStatus.PAUSED) enqueue(item, startOver = false)
+        return item
+    }
+
+    /** Remove a row under the same lock as job completion, returning the latest record for file cleanup. */
+    fun deleteForRecordRemoval(id: String, deleteLocalFile: Boolean): DownloadItem? = synchronized(recordLock(id)) {
+        val current = store.get(id) ?: return@synchronized null
+        val flag = cancelFlags[id]
+        if (flag != null) {
+            if (deleteLocalFile) deletePartialOnFinish += id
+            pauseIds.remove(id)
+            flag.set(true)
+            activeConnections[id]?.disconnect()
+        } else if (deleteLocalFile) {
+            DownloadResume.stagedPart(context, id).delete()
+        }
+        store.remove(id)
+        current
+    }
+
     fun cancel(id: String) {
-        cancelFlags[id]?.set(true)
+        pauseIds.remove(id)
+        val flag = cancelFlags[id]
+        if (flag != null) {
+            flag.set(true)
+            activeConnections[id]?.disconnect()
+            return
+        }
+        val item = store.get(id) ?: return
+        if (item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED) {
+            DownloadResume.stagedPart(context, id).delete()
+            store.upsert(item.copy(status = DownloadStatus.CANCELED, downloadedBytes = 0L, failureReason = null, httpStatus = null))
+            DownloadService.refresh(context)
+        }
     }
 
     /** 重试：沿用原来的网址、文件名、UA、Referer；Cookie 重新取。 */
@@ -73,42 +139,91 @@ class InAppDownloader private constructor(private val context: Context) {
     }
 
     private fun runJob(item: DownloadItem, flag: AtomicBoolean) {
-        var current = item.copy(status = DownloadStatus.RUNNING)
-        store.upsert(current)
+        val partial = DownloadResume.stagedPart(context, item.id)
+        // Only resume against a stable remote validator. Without ETag / Last-Modified start over safely.
+        val stored = synchronized(recordLock(item.id)) { store.get(item.id) }
+        if (stored == null) {
+            cancelFlags.remove(item.id, flag)
+            DownloadService.refresh(context)
+            return
+        }
+        val hasPartial = DownloadResume.safeOffset(context, stored) > 0L
+        val hasValidator = DownloadResume.hasStableValidator(stored)
+        val resumeFrom = if (hasPartial && hasValidator) DownloadResume.safeOffset(context, stored) else 0L
+        if (hasPartial && !hasValidator) partial.delete()
+        // Keep the reported progress aligned with what will really be resumed.
+        var current = stored.copy(status = DownloadStatus.RUNNING, downloadedBytes = resumeFrom)
+        val canStart = synchronized(recordLock(item.id)) {
+            if (store.get(item.id) == null) false else { store.upsert(current); true }
+        }
+        if (!canStart) {
+            cancelFlags.remove(item.id, flag)
+            DownloadService.refresh(context)
+            return
+        }
         var lastSave = 0L
-        val resumeFrom = item.downloadedBytes.coerceAtLeast(0L)
         val outcome = DownloadEngine.run(
             url = item.url,
             headers = DownloadHeaders(item.userAgent, cookieFor(item.url), item.referer),
             resumeFrom = resumeFrom,
+            entityTag = stored.entityTag,
+            lastModified = stored.lastModified,
             openTarget = { resp ->
                 val total = resp.totalBytes.takeIf { it >= 0 }
-                current = current.copy(totalBytes = total ?: current.totalBytes?.takeIf { it > 0 },
-                    mimeType = current.mimeType ?: resp.contentType?.substringBefore(';')?.trim())
-                store.upsert(current)
-                // 只有 206 才按偏移打开；若服务器对 Range 返回 200，必须从 0 重写，不得追加。
-                val off = if (resp.resumed) resp.startOffset else 0L
-                val target = DownloadTargets.open(context, current.fileName, current.mimeType, current.folder, resumeFrom = off)
-                if (target is FileDownloadTarget) {
-                    current = current.copy(fileName = target.destName)
-                    store.upsert(current)
+                current = current.copy(
+                    totalBytes = total ?: current.totalBytes?.takeIf { it > 0 },
+                    mimeType = current.mimeType ?: resp.contentType?.substringBefore(';')?.trim(),
+                    // A resumed 206 belongs to the validated resource; a fresh 200 starts a new
+                    // version, so stale validators must not leak into a later resume.
+                    entityTag = if (resp.resumed) resp.entityTag ?: current.entityTag else resp.entityTag,
+                    lastModified = if (resp.resumed) resp.lastModified ?: current.lastModified else resp.lastModified,
+                )
+                synchronized(recordLock(item.id)) {
+                    if (store.get(item.id) != null) store.upsert(current)
                 }
-                target
+                // 200 after Range is a safe restart: truncate the partial before writing.
+                val offset = if (resp.resumed) resp.startOffset else 0L
+                StagedFileDownloadTarget(partial, {
+                    DownloadTargets.open(context, current.fileName, current.mimeType, current.folder)
+                }, offset)
             },
             onProgress = { read, total ->
                 val now = SystemClock.uptimeMillis()
                 if (now - lastSave >= PROGRESS_INTERVAL_MS) {
-                    lastSave = now
-                    current = current.copy(downloadedBytes = read, totalBytes = total.takeIf { it >= 0 } ?: current.totalBytes)
-                    store.upsert(current)
-                    DownloadService.refresh(context)
+                    synchronized(recordLock(item.id)) {
+                        if (store.get(item.id) != null && !flag.get()) {
+                            lastSave = now
+                            current = current.copy(downloadedBytes = read, totalBytes = total.takeIf { it >= 0 } ?: current.totalBytes)
+                            store.upsert(current)
+                            DownloadService.refresh(context)
+                        }
+                    }
                 }
             },
             cancelled = { flag.get() },
             cookieFor = ::cookieFor,
+            onConnection = { connection ->
+                if (connection == null) activeConnections.remove(item.id)
+                else activeConnections[item.id] = connection
+            },
         )
-        cancelFlags.remove(item.id)
-        when (outcome) {
+        synchronized(recordLock(item.id)) {
+            val paused = pauseIds.remove(item.id)
+            try {
+            if (store.get(item.id) == null) {
+                if (deletePartialOnFinish.remove(item.id)) {
+                    partial.delete()
+                    if (outcome is DownloadOutcome.Success) deletePublishedFile(outcome.uri)
+                } else if (outcome is DownloadOutcome.Success) {
+                    // The row was removed with "keep local file" while the worker was completing.
+                    val completed = current.copy(status = DownloadStatus.COMPLETED, downloadedBytes = outcome.bytes,
+                        totalBytes = outcome.bytes, localUri = outcome.uri, fileName = outcome.fileName)
+                    _events.tryEmit(DownloadEvent.Completed(completed))
+                    DownloadService.notifyFinished(context, completed)
+                }
+                return
+            }
+            when (outcome) {
             is DownloadOutcome.Success -> {
                 current = current.copy(status = DownloadStatus.COMPLETED, downloadedBytes = outcome.bytes,
                     totalBytes = outcome.bytes, localUri = outcome.uri, fileName = outcome.fileName, failureReason = null, httpStatus = null)
@@ -117,17 +232,39 @@ class InAppDownloader private constructor(private val context: Context) {
                 DownloadService.notifyFinished(context, current)
             }
             is DownloadOutcome.Failed -> {
-                current = current.copy(status = DownloadStatus.FAILED, failureReason = outcome.reason, httpStatus = outcome.httpStatus)
+                current = current.copy(
+                    status = DownloadStatus.FAILED,
+                    downloadedBytes = DownloadResume.safeOffset(context, current),
+                    failureReason = outcome.reason,
+                    httpStatus = outcome.httpStatus,
+                )
                 store.upsert(current)
                 _events.tryEmit(DownloadEvent.Failed(current))
                 DownloadService.notifyFinished(context, current)
             }
             DownloadOutcome.Cancelled -> {
-                current = current.copy(status = DownloadStatus.CANCELED)
+                val bytes = DownloadResume.safeOffset(context, current)
+                current = current.copy(status = if (paused) DownloadStatus.PAUSED else DownloadStatus.CANCELED, downloadedBytes = bytes)
+                if (!paused) partial.delete()
                 store.upsert(current)
             }
+            }
+            } finally {
+                deletePartialOnFinish.remove(item.id)
+                activeConnections.remove(item.id)
+                cancelFlags.remove(item.id, flag)
+                DownloadService.refresh(context)
+            }
         }
-        DownloadService.refresh(context)
+    }
+
+    private fun deletePublishedFile(raw: String) {
+        runCatching {
+            when {
+                raw.startsWith("file:") -> File(Uri.parse(raw).path ?: "").delete()
+                raw.startsWith("content:") -> context.contentResolver.delete(Uri.parse(raw), null, null)
+            }
+        }
     }
 
     private fun cookieFor(url: String): String? = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()

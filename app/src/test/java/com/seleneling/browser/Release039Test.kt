@@ -9,7 +9,12 @@ import com.seleneling.browser.download.DestKind
 import com.seleneling.browser.download.DownloadNames
 import com.seleneling.browser.download.OpenPlan
 import com.seleneling.browser.download.SafTreeTarget
+import com.seleneling.browser.download.DownloadActions
 import com.seleneling.browser.download.DownloadEngine
+import com.seleneling.browser.download.DownloadItem
+import com.seleneling.browser.download.DownloadSheetInfo
+import com.seleneling.browser.download.DownloadStatus
+import com.seleneling.browser.download.FileDownloadTarget
 import com.seleneling.browser.preview.LongPressPreview
 import com.seleneling.browser.preview.PreviewDecoder
 import com.seleneling.browser.preview.VideoFrameExtractor
@@ -48,6 +53,7 @@ import com.seleneling.browser.tab.TabHomePolicy
 import com.seleneling.browser.tab.TabsStore
 import com.seleneling.browser.tab.UndoCloseController
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -316,6 +322,95 @@ class Release039Test {
         aborting.output.use { it.write(byteArrayOf(9)) }
         aborting.abort()
         assertFalse(doomed.exists())
+    }
+
+    @Test fun downloadEngineParsesAndValidatesContentRangeStart() {
+        assertEquals(50L, DownloadEngine.parseContentRangeStart("bytes 50-99/100"))
+        assertEquals(50L, DownloadEngine.parseContentRangeStart("Bytes 50-99/*"))
+        assertEquals(49L, DownloadEngine.parseContentRangeStart("bytes 49-99/100"))
+        assertNull(DownloadEngine.parseContentRangeStart("invalid"))
+        assertEquals(100L, DownloadEngine.parseContentRangeTotal("bytes 50-99/100"))
+        assertTrue(DownloadEngine.isResumeRange("bytes 50-99/100", 50L))
+        assertFalse(DownloadEngine.isResumeRange("bytes 49-99/100", 50L))
+        assertFalse(DownloadEngine.isResumeRange(null, 50L))
+        assertFalse(DownloadEngine.isResumeRange("bytes 50-99/100", 0L))
+        assertFalse(DownloadEngine.isResumeRange("bytes 50-90/100", 50L)) // Range must reach EOF.
+        assertFalse(DownloadEngine.isResumeRange("bytes 50-99/*", 50L)) // Unknown total is not append-safe.
+        assertFalse(DownloadEngine.isResumeRange("bytes 50-99/100", 50L, 40L)) // Content-Length mismatch.
+        assertTrue(DownloadEngine.isResumeRange("bytes 50-99/100", 50L, 50L))
+        assertFalse(DownloadEngine.isResumeRange("bytes 50-99/*", 50L, 50L))
+    }
+
+    @Test fun downloadActionsEnableByState() {
+        fun item(status: DownloadStatus, url: String = "https://cdn.test/a.png", localUri: String? = "file:///tmp/a.png") = DownloadItem(
+            id = "a", url = url, fileName = "a.png", mimeType = "image/png", totalBytes = 100L,
+            status = status, localUri = localUri, createdAtEpochMs = 1L,
+        )
+        val completed = item(DownloadStatus.COMPLETED)
+        val running = item(DownloadStatus.RUNNING)
+        val paused = item(DownloadStatus.PAUSED)
+        val data = item(DownloadStatus.COMPLETED, url = "data:text/plain;base64,QQ==")
+        val noLocal = item(DownloadStatus.COMPLETED, localUri = null)
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.OPEN, completed))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.OPEN, running))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.RENAME, completed))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.RENAME, running))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.RENAME, noLocal))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.REDOWNLOAD, paused))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.REDOWNLOAD, running))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.REDOWNLOAD, data))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.COPY_LINK, running))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.SHARE, completed))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.SHARE, running))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.DELETE, running))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.PAUSE, running))
+        assertTrue(DownloadActions.enabled(DownloadActions.Action.RESUME, paused))
+        assertTrue(com.seleneling.browser.download.DownloadResume.hasStableValidator(completed.copy(entityTag = "\"strong\"")))
+        assertFalse(com.seleneling.browser.download.DownloadResume.hasStableValidator(completed.copy(entityTag = "W/\"weak\"")))
+        assertTrue(com.seleneling.browser.download.DownloadResume.hasStableValidator(completed.copy(lastModified = "Wed, 21 Oct 2015 07:28:00 GMT")))
+        assertFalse(com.seleneling.browser.download.DownloadResume.hasStableValidator(completed.copy(entityTag = null, lastModified = null)))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.PAUSE, running.copy(systemDownloadId = 9L)))
+        assertFalse(DownloadActions.enabled(DownloadActions.Action.RESUME, paused.copy(systemDownloadId = 9L)))
+    }
+
+    @Test fun downloadPreviewKindDetectsImagesAndVideos() {
+        assertEquals(DownloadSheetInfo.Preview.IMAGE, DownloadSheetInfo.preview("a.png", null))
+        assertEquals(DownloadSheetInfo.Preview.IMAGE, DownloadSheetInfo.preview("noext", "image/jpeg"))
+        assertEquals(DownloadSheetInfo.Preview.VIDEO, DownloadSheetInfo.preview("a.mp4", null))
+        assertEquals(DownloadSheetInfo.Preview.VIDEO, DownloadSheetInfo.preview("noext", "video/webm"))
+        assertEquals(DownloadSheetInfo.Preview.NONE, DownloadSheetInfo.preview("a.apk", "application/vnd.android.package-archive"))
+        assertEquals(DownloadSheetInfo.Preview.NONE, DownloadSheetInfo.preview("a.pdf", "application/pdf"))
+    }
+
+    @Test fun quickEngineQueryUsesTypedTextFirstThenPageKeyword() {
+        assertEquals("天气", com.seleneling.browser.search.SearchKeyword.quickEngineQuery(
+            "  天气 ", "https://www.google.com/search?q=old", "",
+        ))
+        assertEquals("old", com.seleneling.browser.search.SearchKeyword.quickEngineQuery(
+            "   ", "https://www.google.com/search?q=old", "",
+        ))
+        assertNull(com.seleneling.browser.search.SearchKeyword.quickEngineQuery("", "https://example.com/", ""))
+    }
+
+    @Test fun stagedDownloadTargetPreservesPartialOnAbortAndPublishesOnCommit() {
+        val dir = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "staged039").apply { mkdirs() }
+        val part = File(dir, "stable-id.part")
+        val final = File(dir, "published.bin")
+        part.writeBytes(byteArrayOf(1, 2, 3))
+        val paused = com.seleneling.browser.download.StagedFileDownloadTarget(part, { FileDownloadTarget(final) }, resumeFrom = 3L)
+        paused.output.write(byteArrayOf(4, 5))
+        paused.abort()
+        assertTrue(part.exists())
+        assertEquals(5, part.length().toInt())
+        val mismatched = com.seleneling.browser.download.StagedFileDownloadTarget(part, { FileDownloadTarget(final) }, resumeFrom = 6L)
+        var rejectedMismatch = false
+        try { mismatched.output } catch (_: java.io.IOException) { rejectedMismatch = true }
+        assertTrue(rejectedMismatch)
+        val resumed = com.seleneling.browser.download.StagedFileDownloadTarget(part, { FileDownloadTarget(final) }, resumeFrom = 5L)
+        resumed.output.write(byteArrayOf(6))
+        assertEquals("published.bin", resumed.commit())
+        assertFalse(part.exists())
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6), final.readBytes())
     }
 
     @Test fun downloadEngineResumesWithRange() {
