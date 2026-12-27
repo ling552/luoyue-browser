@@ -299,8 +299,8 @@ fun BrowserScreen(
     val settings by settingsStore.state.collectAsState()
     // 0.3.27：只在策略真正变化时重载当前页，避免首帧 LaunchedEffect 触发无谓 reload。
     var lastDesktopPolicy by remember { mutableStateOf(settings.desktopModePolicy) }
-    var sessionQuickEngine by remember(isIncognito) { mutableStateOf<com.seleneling.browser.settings.SearchEngine?>(null) }
-    val activeSearchEngine = sessionQuickEngine ?: settings.searchEngine
+    // Chip-selected search engines are one-shot. Future address-bar searches always use settings.searchEngine.
+    val activeSearchEngine = settings.searchEngine
     val activeSearchTemplate = when {
         activeSearchEngine != com.seleneling.browser.settings.SearchEngine.CUSTOM -> activeSearchEngine.template
         com.seleneling.browser.settings.CustomSearchTemplate.isValid(settings.customSearchTemplate) -> settings.customSearchTemplate.trim()
@@ -1840,10 +1840,12 @@ fun BrowserScreen(
     }
 
     fun useQuickEngine(engine: com.seleneling.browser.settings.SearchEngine, newTab: Boolean) {
-        // 灵动工具栏快速切换仅在本次窗口会话有效，不修改永久默认搜索引擎。
-        sessionQuickEngine = engine
+        // A chip click uses this query only; never persist it as session or default selection.
         val pageUrl = if (!showHome && tab.hasPage) tab.url else null
-        val keyword = com.seleneling.browser.search.SearchKeyword.extract(pageUrl, customTemplate = settings.customSearchTemplate)
+        val typed = field.text.takeIf { editing && it.isNotBlank() && it != pageUrl }.orEmpty()
+        val keyword = com.seleneling.browser.search.SearchKeyword.quickEngineQuery(
+            typed, pageUrl, settings.customSearchTemplate,
+        )
         val template = engine.template
         val url = if (keyword.isNullOrBlank()) engine.homepageOf(settingsStore.current.customSearchTemplate)
             else com.seleneling.browser.navigation.AddressInput.search(keyword, template)
@@ -3272,6 +3274,17 @@ fun BrowserScreen(
                                 onRefresh = { downloads.refreshSystemDownloads() },
                                 onRetry = { item -> downloads.retry(item)?.let { toast(context, it) } },
                                 onCancel = { item -> downloads.cancel(item) },
+                                onPause = { item -> downloads.pause(item) },
+                                onResume = { item -> downloads.resume(item) },
+                                onRename = { item, name -> downloads.rename(item, name)?.let { toast(context, it) } },
+                                onRedownload = { item -> downloads.redownload(item)?.let { toast(context, it) } },
+                                onCopyLink = { item ->
+                                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("下载链接", item.url))
+                                    toast(context, "已复制下载链接")
+                                },
+                                onShare = { item -> downloads.share(item)?.let { toast(context, it) } },
+                                onDeleteConfirmed = { item, deleteLocal -> downloads.delete(item, deleteLocal) },
                             )
                             Route.ReadingList -> ReadingListPage(
                                 items = readingList,

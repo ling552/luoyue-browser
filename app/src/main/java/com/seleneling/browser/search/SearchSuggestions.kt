@@ -299,6 +299,13 @@ object SearchSuggestions {
 
 /** 从当前页网址抽出搜索关键词；对不上任何引擎模板则视为没有关键词。 */
 object SearchKeyword {
+    /**
+     * 0.3.28（issue #16）：灵动工具栏点其它引擎时的搜索词。
+     * 输入框里有字优先用输入的字；否则从当前页网址里提取。只用于这一次搜索，不写入默认搜索引擎设置。
+     */
+    fun quickEngineQuery(fieldText: String, pageUrl: String?, customTemplate: String = ""): String? =
+        fieldText.trim().takeIf { it.isNotEmpty() } ?: extract(pageUrl, customTemplate = customTemplate)
+
     fun extract(pageUrl: String?, engines: List<SearchEngine> = SearchEngine.entries.filter { it.quickSwitchable }, customTemplate: String = ""): String? {
         val url = pageUrl?.trim().orEmpty()
         if (url.isEmpty() || !url.contains("://")) return null

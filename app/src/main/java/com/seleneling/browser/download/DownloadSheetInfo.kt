@@ -34,6 +34,15 @@ object DownloadSheetInfo {
         }
     }
 
+    /** 0.3.28（issue #15）：下载列表缩略预览的类型：图片 / 视频首帧 / 不预览。 */
+    enum class Preview { IMAGE, VIDEO, NONE }
+
+    fun preview(fileName: String, mimeType: String?): Preview = when (kind(fileName, mimeType)) {
+        Kind.IMAGE -> Preview.IMAGE
+        Kind.VIDEO -> Preview.VIDEO
+        else -> Preview.NONE
+    }
+
     /** 「APK 安装包」「PDF 文档」「ZIP 压缩包」… */
     fun typeLabel(fileName: String, mimeType: String?): String {
         val ext = extension(fileName).uppercase()

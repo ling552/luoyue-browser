@@ -25,10 +25,16 @@ object DownloadResume {
         return partLength
     }
 
-    fun safeOffset(context: Context, item: DownloadItem): Long {
-        val dir = runCatching { DownloadTargets.legacyDir(context, item.folder) }.getOrNull()
-        return safeOffset(item, partLength(dir, item.fileName))
-    }
+    /** Weak ETags are not valid If-Range validators; Last-Modified is a safe fallback. */
+    fun hasStableValidator(item: DownloadItem): Boolean =
+        item.entityTag?.takeIf { it.isNotBlank() && !it.startsWith("W/", ignoreCase = true) } != null ||
+            !item.lastModified.isNullOrBlank()
+
+    /** Private staging files are stable across public, MediaStore, and SAF destinations. */
+    fun stagedPart(context: Context, id: String): File = File(File(context.filesDir, "download-partials"), "$id.part")
+
+    fun safeOffset(context: Context, item: DownloadItem): Long =
+        safeOffset(item, stagedPart(context, item.id).takeIf { it.isFile }?.length() ?: 0L)
 
     /** 目标文件：已有同名 .part 时沿用该文件名，不再 uniquify。 */
     fun destFile(dir: File, fileName: String): File {

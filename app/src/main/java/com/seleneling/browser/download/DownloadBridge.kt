@@ -1,6 +1,7 @@
 package com.seleneling.browser.download
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -143,7 +144,134 @@ class DownloadBridge(private val context: Context) {
         return null
     }
 
-    fun cancel(item: DownloadItem) = InAppDownloader.get(context).cancel(item.id)
+    fun cancel(item: DownloadItem) {
+        val systemId = item.systemDownloadId
+        if (systemId != null) {
+            runCatching { (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(systemId) }
+            store.upsert(item.copy(status = DownloadStatus.CANCELED, systemDownloadId = null))
+        } else {
+            InAppDownloader.get(context).cancel(item.id)
+        }
+    }
+
+    fun pause(item: DownloadItem) = InAppDownloader.get(context).pause(item.id)
+
+    fun resume(item: DownloadItem) = InAppDownloader.get(context).resume(item.id)
+
+    fun redownload(item: DownloadItem): String? {
+        val scheme = item.url.substringBefore(':').lowercase()
+        if (scheme != "http" && scheme != "https") return "该类型暂不支持从列表重新下载，请回到网页重新下载"
+        if (item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.QUEUED) return "下载还在进行中"
+        DownloadThumbnails.evictId(item.id)
+        val preserveOldCompletedFile = item.status == DownloadStatus.COMPLETED && !item.localUri.isNullOrBlank() &&
+            ((item.localUri.startsWith("file:") && File(Uri.parse(item.localUri).path ?: "").exists()) ||
+                item.localUri.startsWith("content:"))
+        val nextName = if (preserveOldCompletedFile) {
+            DownloadNames.uniquify(item.fileName, store.existingFileNamesLowercase())
+        } else item.fileName
+        InAppDownloader.get(context).enqueue(
+            item.copy(
+                fileName = nextName,
+                status = DownloadStatus.QUEUED,
+                downloadedBytes = 0L,
+                totalBytes = null,
+                localUri = null,
+                systemDownloadId = null,
+                entityTag = null,
+                lastModified = null,
+            ),
+            startOver = true,
+        )
+        return null
+    }
+
+    fun rename(item: DownloadItem, requestedName: String): String? {
+        if (requestedName.trim().isBlank()) return "文件名不能为空"
+        val name = DownloadSheetInfo.finalName(requestedName, item.fileName)
+        if (name.isBlank() || name == "." || name == "..") return "文件名无效"
+        if (item.status != DownloadStatus.COMPLETED) return "只能重命名已完成的下载"
+        if (name == item.fileName) return null
+        if (store.all().any { it.id != item.id && it.folder == item.folder && it.fileName.equals(name, ignoreCase = true) }) {
+            return "下载列表中已有同名文件"
+        }
+        val raw = item.localUri ?: return "找不到本地文件"
+        return runCatching {
+            val uri = Uri.parse(raw)
+            val updatedUri: String
+            var systemId: Long? = item.systemDownloadId
+            if (raw.startsWith("file:")) {
+                val old = File(uri.path ?: error("路径无效"))
+                if (!old.exists()) return "找不到本地文件"
+                val next = File(old.parentFile ?: error("路径无效"), name)
+                if (next.exists() && next.canonicalPath != old.canonicalPath) return "目标文件已存在"
+                if (next.canonicalPath != old.canonicalPath && !old.renameTo(next)) return "重命名失败，无法移动文件"
+                updatedUri = next.toURI().toString()
+                // DownloadManager keeps the old path for its own URI; use the renamed file directly.
+                systemId = null
+            } else if (raw.startsWith("content:")) {
+                val document = runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+                val renamedByProvider = document?.canWrite() == true && runCatching { document.renameTo(name) }.getOrDefault(false)
+                if (renamedByProvider) {
+                    updatedUri = document?.uri?.toString() ?: raw
+                } else {
+                    val changed = context.contentResolver.update(uri, ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    }, null, null)
+                    if (changed <= 0) return "此存储位置不支持重命名，或文件已不存在"
+                    updatedUri = raw
+                }
+                if (systemId != null) systemId = null
+            } else return "不支持此文件位置的重命名"
+            DownloadThumbnails.evictId(item.id)
+            store.upsert(item.copy(fileName = name, localUri = updatedUri, systemDownloadId = systemId))
+            null
+        }.getOrElse { it.message ?: "重命名失败" }
+    }
+
+    fun delete(item: DownloadItem, deleteLocalFile: Boolean) {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val fileRecord = if (item.systemDownloadId != null) {
+            // Keep a system-managed in-progress task running when the user chooses to keep its file.
+            if (deleteLocalFile) runCatching { manager.remove(item.systemDownloadId) }
+            store.remove(item.id)
+            item
+        } else {
+            InAppDownloader.get(context).deleteForRecordRemoval(item.id, deleteLocalFile) ?: item
+        }
+        if (deleteLocalFile) {
+            runCatching { DownloadResume.stagedPart(context, item.id).delete() }
+            val raw = fileRecord.localUri
+            if (!raw.isNullOrBlank()) runCatching {
+                when {
+                    raw.startsWith("file:") -> File(Uri.parse(raw).path ?: "").delete()
+                    raw.startsWith("content:") -> context.contentResolver.delete(Uri.parse(raw), null, null)
+                }
+            }
+        }
+        DownloadThumbnails.evictId(item.id)
+    }
+
+    fun share(item: DownloadItem): String? {
+        if (item.status != DownloadStatus.COMPLETED) return "文件还没有下载完成"
+        val uri = runCatching {
+            when {
+                item.systemDownloadId != null -> (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).getUriForDownloadedFile(item.systemDownloadId)
+                item.localUri?.startsWith("content:") == true -> Uri.parse(item.localUri)
+                item.localUri?.startsWith("file:") == true -> localFile(item)?.takeIf { it.exists() }?.let {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
+                }
+                else -> null
+            }
+        }.getOrNull() ?: return "找不到下载的文件"
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = DownloadTargets.resolveOpenMime(item.mimeType, item.fileName)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newUri(context.contentResolver, item.fileName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(Intent.createChooser(intent, "分享文件")); null }
+            .getOrElse { "无法分享文件" }
+    }
 
     private fun enqueueSystem(item: DownloadItem, request: DownloadRequest) {
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager

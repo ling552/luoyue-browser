@@ -43,6 +43,9 @@ data class DownloadItem(
     val referer: String? = null,
     /** 0.3.2：失败时服务器返回的 HTTP 状态码（不是 HTTP 错误则为 null，原因见 [failureReason]）。 */
     val httpStatus: Int? = null,
+    /** Validators used with If-Range so a resumed partial file cannot silently mix resource versions. */
+    val entityTag: String? = null,
+    val lastModified: String? = null,
     val folder: DownloadFolder = DownloadFolder.DOWNLOADS,
 )
 

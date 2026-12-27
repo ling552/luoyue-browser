@@ -87,6 +87,9 @@ class PrefsDownloadStore(private val prefs: SharedPreferences) : DownloadStore {
                 d.userAgent?.let { put("ua", it) }
                 d.referer?.let { put("referer", it) }
                 d.httpStatus?.let { put("http", it) }
+                d.entityTag?.let { put("etag", it) }
+                d.lastModified?.let { put("lastModified", it) }
+                put("folder", d.folder.name)
             })
         }
         prefs.edit().putString(KEY, arr.toString()).apply()
@@ -119,6 +122,10 @@ class PrefsDownloadStore(private val prefs: SharedPreferences) : DownloadStore {
                 userAgent = o.optString("ua").ifBlank { null },
                 referer = o.optString("referer").ifBlank { null },
                 httpStatus = if (o.has("http")) o.optInt("http") else null,
+                entityTag = o.optString("etag").ifBlank { null },
+                lastModified = o.optString("lastModified").ifBlank { null },
+                folder = runCatching { DownloadFolder.valueOf(o.optString("folder")) }
+                    .getOrDefault(DownloadFolder.DOWNLOADS),
             )
         }
         DownloadRecords.sanitize(loaded)
