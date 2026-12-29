@@ -109,6 +109,7 @@ fun TranslateSettingsScreen(
     onDeleteCustom: (String) -> Unit,
     onClearKey: (String) -> Unit,
     onTestConnection: suspend (AiProviderConfig, String) -> ConnectionTestResult,
+    onWallpaper: Boolean = false,
 ) {
     var langSheet by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<AiProviderConfig?>(null) }
@@ -116,7 +117,7 @@ fun TranslateSettingsScreen(
     var customColorSheet by remember { mutableStateOf(false) }
     var memoryClearedNotice by remember { mutableStateOf(false) }
 
-    FullPage("网页翻译", onBack) {
+    FullPage("网页翻译", onBack, onWallpaper = onWallpaper) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())

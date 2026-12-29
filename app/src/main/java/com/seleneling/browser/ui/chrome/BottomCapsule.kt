@@ -113,10 +113,13 @@ fun BottomCapsule(
     GlassSurface(modifier.fillMaxWidth().padding(horizontal = 12.dp).then(swipe), RoundedCornerShape(26.dp), GlassStyle.Bar, tint = tint, fillTransparent = state.transparentBacking) {
         Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)) {
             Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = actions.onHome, modifier = Modifier.size(40.dp)) {
-                    LyIcon(LyIcons.Home, "主页", if (state.homeSelected) LyAccent else LyText, size = 23.dp)
+                // 0.4.0（Issue #19）：主页状态下隐藏主页按钮且不占位，搜索框获得更多空间。
+                if (!state.homeSelected) {
+                    IconButton(onClick = actions.onHome, modifier = Modifier.size(40.dp)) {
+                        LyIcon(LyIcons.Home, "主页", LyText, size = 23.dp)
+                    }
+                    Spacer(Modifier.width(2.dp))
                 }
-                Spacer(Modifier.width(2.dp))
                 FieldPill(Modifier.weight(1f).clickable(onClick = actions.onStartEdit)) {
                     val empty = state.host.isEmpty()
                     val leading = when {
@@ -179,8 +182,10 @@ fun TopCompactToolbar(
     }
     GlassSurface(modifier.fillMaxWidth().padding(horizontal = 10.dp).then(swipe), RoundedCornerShape(26.dp), GlassStyle.Bar, tint = tint, fillTransparent = state.transparentBacking) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = actions.onHome, modifier = Modifier.size(40.dp)) {
-                LyIcon(LyIcons.Home, "主页", if (state.homeSelected) LyAccent else LyText, size = 23.dp)
+            if (!state.homeSelected) {
+                IconButton(onClick = actions.onHome, modifier = Modifier.size(40.dp)) {
+                    LyIcon(LyIcons.Home, "主页", LyText, size = 23.dp)
+                }
             }
             FieldPill(Modifier.weight(1f).clickable(onClick = actions.onStartEdit)) {
                 val empty = state.host.isEmpty()
