@@ -475,19 +475,20 @@ class Release032Test {
         listOf(false, true).forEach { d -> listOf(false, true).forEach { f -> assertTrue(c.tile(d, f) != Color(0xFFF1F3F7)) } }
     }
 
-    /** 「取消」是主题蓝文字：渲染下载列表，取「取消」文字像素里最饱和的颜色应接近 #245BC6。 */
+    /** 0.4.1（Issue #18）：行内「取消」改为官方图标按钮，不再显示文字；图标着色仍为主题蓝 #245BC6。 */
     @Test fun downloadList_cancelIsBlue() {
-        // 系统下载（systemDownloadId != null）没有暂停入口，行内动作仍是「取消」。
+        // 系统下载（systemDownloadId != null）没有暂停入口，行内动作仍是取消图标按钮。
         val running = DownloadItem("r", "https://x.test/a", "a.apk", null, totalBytes = 100, downloadedBytes = 40, status = DownloadStatus.RUNNING, systemDownloadId = 1L, createdAtEpochMs = 0)
         rule.setContent { LuoyueTheme { com.seleneling.browser.ui.pages.DownloadsPage(listOf(running), {}, autoRefresh = false) } }
+        rule.onNodeWithText("取消").assertDoesNotExist()
         val img = rule.onRoot().captureToImage().toPixelMap()
-        val b = rule.onNodeWithText("取消").fetchSemanticsNode().boundsInRoot
+        val b = rule.onNodeWithContentDescription("取消下载").fetchSemanticsNode().boundsInRoot
         var found = false
         for (x in b.left.toInt() until b.right.toInt()) for (y in b.top.toInt() until b.bottom.toInt()) {
             val p = img[x, y]
             if (kotlin.math.abs(p.red - 0x24 / 255f) < 0.06f && kotlin.math.abs(p.green - 0x5B / 255f) < 0.06f && kotlin.math.abs(p.blue - 0xC6 / 255f) < 0.06f) found = true
         }
-        assertTrue("「取消」应为主题蓝 #245BC6", found)
+        assertTrue("「取消下载」图标应为主题蓝 #245BC6", found)
     }
 
     @Test fun searchField_darkGlassColors() {

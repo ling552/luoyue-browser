@@ -21,6 +21,7 @@ import com.seleneling.browser.ui.chrome.CapsuleActions
 import com.seleneling.browser.ui.chrome.CapsuleState
 import com.seleneling.browser.ui.chrome.Security
 import com.seleneling.browser.ui.chrome.TopCompactToolbar
+import com.seleneling.browser.ui.icons.LyIcons
 import com.seleneling.browser.ui.pages.DownloadsPage
 import com.seleneling.browser.ui.theme.LuoyueTheme
 import org.junit.Assert.assertEquals
@@ -30,7 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** 0.4.0（Issue #18 / #19 / #23）：下载行、工具栏主页按钮、下载搜索与筛选界面。 */
+/** 0.4.0（Issue #18 / #19 / #23）：下载行、工具栏主页按钮、下载搜索与筛选界面；0.4.1 补充行内图标按钮。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class Release040Test {
@@ -61,6 +62,44 @@ class Release040Test {
         rule.onNodeWithTag("download-row-done").performTouchInput { longClick() }
         rule.waitForIdle()
         rule.onNodeWithText("打开").assertExists()
+    }
+
+    /** 0.4.1（Issue #18 追加）：行内暂停 / 继续 / 取消 / 重试改为官方图标按钮，不显示文字动作。 */
+    @Test fun downloadRowActionsAreIconButtonsAndKeepCallbacks() {
+        var paused = 0
+        var resumed = 0
+        var canceled = 0
+        var retried = 0
+        val running = item("run", "movie.mp4", DownloadStatus.RUNNING)
+        val pausedItem = item("pause", "book.pdf", DownloadStatus.PAUSED)
+        val failed = item("fail", "setup.apk", DownloadStatus.FAILED)
+        val systemRunning = item("sys", "system.apk", DownloadStatus.RUNNING).copy(systemDownloadId = 7L)
+        rule.setContent {
+            LuoyueTheme {
+                Box(Modifier.width(393.dp)) {
+                    DownloadsPage(
+                        items = listOf(running, pausedItem, failed, systemRunning),
+                        onBack = {}, autoRefresh = false, nowMs = now,
+                        onPause = { paused++ }, onResume = { resumed++ },
+                        onRetry = { retried++ }, onCancel = { canceled++ },
+                    )
+                }
+            }
+        }
+        listOf("暂停", "继续", "取消", "重试").forEach { rule.onNodeWithText(it).assertDoesNotExist() }
+        rule.onNodeWithContentDescription("暂停下载").performClick()
+        rule.onNodeWithContentDescription("继续下载").performClick()
+        rule.onNodeWithContentDescription("重试下载").performClick()
+        rule.onNodeWithContentDescription("取消下载").performClick()
+        assertEquals(1, paused)
+        assertEquals(1, resumed)
+        assertEquals(1, retried)
+        assertEquals(1, canceled)
+        // 图标均为 Google Material Symbols 官方矢量资源（不手绘）。
+        assertEquals(R.drawable.msr_pause, LyIcons.Pause)
+        assertEquals(R.drawable.msr_play_arrow, LyIcons.Play)
+        assertEquals(R.drawable.msr_refresh, LyIcons.Refresh)
+        assertEquals(R.drawable.msr_close, LyIcons.Close)
     }
 
     @Test fun downloadFilterDialogSupportsMultiTypeAndSearchRowToggles() {
