@@ -27,8 +27,9 @@ fun RecentlyClosedPage(
     onBack: () -> Unit,
     onOpen: (ClosedTab) -> Unit,
     now: Long = System.currentTimeMillis(),
+    onWallpaper: Boolean = false,
 ) {
-    FullPage("最近关闭", onBack) {
+    FullPage("最近关闭", onBack, onWallpaper = onWallpaper) {
         if (items.isEmpty()) {
             Text("没有最近关闭的页面", color = LyTextSecondary, fontSize = 15.sp, modifier = Modifier.padding(24.dp))
         } else {

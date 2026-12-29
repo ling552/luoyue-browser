@@ -177,14 +177,15 @@ fun FavoritesHome(
         persist(cur)
     }
 
-    // 0.3.19：长按菜单可关闭。根 Column 包进 Box，遮罩放根部、菜单移到遮罩之上；
-    // 菜单位置仍跟随收藏卡片（卡片屏上顶 + 96dp），用卡片顶在 Column 内的位置
-    // 减去滚动量来定位；菜单打开时遮罩挡住滚动手势，位置冻结，不会错位。
+    // 0.3.19：长按菜单可关闭。根 Column 包进 Box，遮罩放根部、菜单移到遮罩之上。
+    // 0.4.0（Issue #22）：只有收藏书签区域独立滚动；Logo、搜索框与排序提示固定不动。
+    // 菜单跟随收藏卡片：用卡片在滚动内容内的位置 + 收藏区顶边 - 滚动量来定位。
     val scrollState = rememberScrollState()
     var cardTopInColumn by remember { mutableFloatStateOf(0f) }
+    var favoritesViewportTop by remember { mutableFloatStateOf(0f) }
     Box(modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(scrollState).windowInsetsPadding(LyInsets.topBars).padding(contentPadding)
+        Modifier.fillMaxSize().windowInsetsPadding(LyInsets.topBars).padding(contentPadding)
             .padding(horizontal = 16.dp)
             .then(
                 if (inReorder && !previewReorder) Modifier.pointerInput(Unit) {
@@ -269,44 +270,51 @@ fun FavoritesHome(
                 )
             }
         }
-        CompositionLocalProvider(LocalFaviconNetworkEnabled provides !isIncognito) {
-            if (favorites.isEmpty()) {
-                Box(Modifier.fillMaxWidth()) {
-                    Text("还没有收藏。打开网页后，在菜单里「添加书签」。", color = LyTextSecondary, fontSize = 14.sp,
-                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        Box(
+            Modifier.fillMaxWidth().weight(1f)
+                .onGloballyPositioned { favoritesViewportTop = it.positionInParent().y },
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(scrollState, enabled = !inReorder)) {
+                CompositionLocalProvider(LocalFaviconNetworkEnabled provides !isIncognito) {
+                    if (favorites.isEmpty()) {
+                        Box(Modifier.fillMaxWidth()) {
+                            Text("还没有收藏。打开网页后，在菜单里「添加书签」。", color = LyTextSecondary, fontSize = 14.sp,
+                                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Box(Modifier.onGloballyPositioned { cardTopInColumn = it.positionInParent().y }) {
+                            FavoritesCard(
+                                favorites = shown,
+                                transparent = transparent,
+                                tileShape = favShape,
+                                staticJiggle = previewReorder,
+                                onOpen = { if (!inReorder && shownMenu == null) onOpen(it) },
+                                reordering = inReorder,
+                                draggingId = dragId,
+                                dropIndex = dropAt,
+                                menuForId = shownMenu?.id,
+                                onLongPress = { b ->
+                                    if (!inReorder) menuFor = b
+                                },
+                                onStartDrag = { b ->
+                                    menuFor = null
+                                    if (working.none { it.id == b.id }) working = shown
+                                    reordering = true
+                                    draggingId = b.id
+                                },
+                                onDragTo = { index -> dropIndex = index },
+                                onDrop = { id, index ->
+                                    moveTo(id, index)
+                                    draggingId = null
+                                    dropIndex = null
+                                },
+                            )
+                        }
+                    }
                 }
-            } else {
-                Box(Modifier.onGloballyPositioned { cardTopInColumn = it.positionInParent().y }) {
-                    FavoritesCard(
-                        favorites = shown,
-                        transparent = transparent,
-                        tileShape = favShape,
-                        staticJiggle = previewReorder,
-                        onOpen = { if (!inReorder && shownMenu == null) onOpen(it) },
-                        reordering = inReorder,
-                        draggingId = dragId,
-                        dropIndex = dropAt,
-                        menuForId = shownMenu?.id,
-                        onLongPress = { b ->
-                            if (!inReorder) menuFor = b
-                        },
-                        onStartDrag = { b ->
-                            menuFor = null
-                            if (working.none { it.id == b.id }) working = shown
-                            reordering = true
-                            draggingId = b.id
-                        },
-                        onDragTo = { index -> dropIndex = index },
-                        onDrop = { id, index ->
-                            moveTo(id, index)
-                            draggingId = null
-                            dropIndex = null
-                        },
-                    )
-                }
+                Spacer(Modifier.height(24.dp))
             }
         }
-        Spacer(Modifier.height(24.dp))
     }
     // 0.3.19：全屏遮罩，点空白处关闭菜单（只清 menuFor；previewMenuFor 非空时
     // shownMenu 仍是预览项，强制显示不受影响，截图不受影响）。
@@ -327,7 +335,7 @@ fun FavoritesHome(
         Box(
             Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(0, (cardTopInColumn - scrollState.value).roundToInt()) },
+                .offset { IntOffset(0, (favoritesViewportTop + cardTopInColumn - scrollState.value).roundToInt()) },
         ) {
             FavoriteActionMenu(
                 bookmark = target,

@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seleneling.browser.ui.glass.GlassStyle
@@ -50,6 +51,10 @@ fun FullPage(
     onWallpaper: Boolean = false,
     /** 右上角操作（如脚本管理的「＋」）。 */
     action: (@Composable () -> Unit)? = null,
+    /** 0.4.0：自定义标题区域（下载页标题行变搜索框）。 */
+    titleContent: (@Composable () -> Unit)? = null,
+    /** 0.4.0：自定义标题右侧为操作留出的宽度；null 沿用旧版 132dp。 */
+    titleEndPadding: Dp? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -64,17 +69,21 @@ fun FullPage(
                 Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth()
-                    .padding(start = 48.dp, end = if (action != null) 132.dp else 48.dp),
+                    .padding(start = 48.dp, end = titleEndPadding ?: if (action != null) 132.dp else 48.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Backing(onWallpaper, shape = RoundedCornerShape(10.dp)) {
-                    Text(
-                        title, color = LyText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
+                if (titleContent != null) {
+                    titleContent()
+                } else {
+                    Backing(onWallpaper, shape = RoundedCornerShape(10.dp)) {
+                        Text(
+                            title, color = LyText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
             if (action != null) Box(Modifier.align(Alignment.CenterEnd).padding(end = 2.dp)) { action() }

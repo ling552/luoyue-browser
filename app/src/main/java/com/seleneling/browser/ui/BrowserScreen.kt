@@ -442,6 +442,8 @@ fun BrowserScreen(
     var option by remember { mutableStateOf<SettingsOption?>(null) }
     var showFind by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    /** 0.4.0（Issue #21）：快捷切换引擎前的中央二次确认（目标引擎, 是否新标签）。 */
+    var pendingQuickEngine by remember { mutableStateOf<Pair<com.seleneling.browser.settings.SearchEngine, Boolean>?>(null) }
     var field by remember { mutableStateOf(TextFieldValue("")) }
     var scanOpen by remember { mutableStateOf(false) }
     var scanAlbumOnly by remember { mutableStateOf(false) }
@@ -1003,6 +1005,7 @@ fun BrowserScreen(
 
     fun stopEditing() {
         editing = false
+        pendingQuickEngine = null
         keyboard?.hide()
         focusManager.clearFocus()
     }
@@ -2523,8 +2526,9 @@ fun BrowserScreen(
         }
     }
 
-    // 背景源：有页面时用网页快照（已模糊的小图），主页/快捷中心/设置用壁纸（预先模糊）
-    val onWallpaperScreen = route == null && showHome || route == Route.Hub || route == Route.Settings || route == Route.HomeCustomize || route == Route.TranslateSettings
+    // 背景源：有页面时用网页快照（已模糊的小图）；主页、搜索编辑界面及下载/书签/设置等应用内页面用壁纸（预先模糊）。
+    // 0.4.0（Issue #20）：进入普通网页后不显示壁纸。
+    val onWallpaperScreen = PageBackdrop.usesWallpaper(route, showHome = showHome, editing = editing)
     val hasWallpaper = wallpaper !is WallpaperChoice.None
     val wallpaperGlass by rememberWallpaperBackdrop(wallpaper, wallpaperImage, rootSize)
     val baseColor = if (isIncognito) LyIncognitoBackground else LyBackground
@@ -2547,7 +2551,8 @@ fun BrowserScreen(
     LaunchedEffect(webVisible) { if (!webVisible) { fullscreen = false; fullscreenBackPress.reset() } }
     SideEffect {
         // AndroidView is a native layer; hide it in the same apply pass as home/route/overview state.
-        if (!webVisible || tab.renderCrashed) tab.webView?.visibility = android.view.View.INVISIBLE
+        // 搜索/编辑态以壁纸为背景：暂时隐藏原生 WebView，提交进入网页后再恢复显示。
+        if (!webVisible || tab.renderCrashed || editing) tab.webView?.visibility = android.view.View.INVISIBLE
         collapser.islandMode = islandMode
         collapser.enabled = collapseAllowed
         com.seleneling.browser.crash.CrashLogStore.noteCurrentPage(
@@ -2799,7 +2804,7 @@ fun BrowserScreen(
                                 val revealTag = "luoyue-page-reveal-cover"
                                 val existingVeil = frame.findViewWithTag<View>(revealTag)
                                 val wasVisible = view.visibility == View.VISIBLE
-                                if (!webVisible) {
+                                if (!webVisible || editing) {
                                     existingVeil?.let { frame.removeView(it) }
                                     view.visibility = View.INVISIBLE
                                 } else if ((newlyAttached || !wasVisible) && tab.hasPage && !tab.navCover.covering) {
@@ -2838,7 +2843,7 @@ fun BrowserScreen(
                                     view.visibility = if (webVisible) View.VISIBLE else View.INVISIBLE
                                 }
                                 // 0.3.21：INVISIBLE→VISIBLE 翻转时即使已附着也要重绘。
-                                if (webVisible && view.visibility == View.VISIBLE && (newlyAttached || !wasVisible) && !tab.navCover.covering) {
+                                if (webVisible && !editing && view.visibility == View.VISIBLE && (newlyAttached || !wasVisible) && !tab.navCover.covering) {
                                     runCatching { view.onResume() }
                                     view.invalidate()
                                     view.postInvalidateOnAnimation()
@@ -2909,7 +2914,8 @@ fun BrowserScreen(
                         PaddingValues(bottom = chromeBottom + 8.dp)
                     }
                     // —— 主页：收藏 / 空白（自定义网址模式下新标签直接加载网页） ——
-                    if (route == null && showHome && settings.homePageMode != HomePageMode.BLANK) {
+                    // 搜索/编辑态只显示壁纸背景，不把主页收藏透在搜索界面后面。
+                    if (route == null && showHome && !editing && settings.homePageMode != HomePageMode.BLANK) {
                         FavoritesHome(
                             favorites = favorites, isIncognito = isIncognito, onWallpaper = hasWallpaper,
                             transparent = glassOn || hasWallpaper,
@@ -2995,8 +3001,8 @@ fun BrowserScreen(
                                 chipLayout = com.seleneling.browser.search.QuickSwitch.layout(
                                     settings.quickSwitchEngines, activeSearchEngine, chipSides,
                                 ),
-                                onEngineTap = { e -> useQuickEngine(e, newTab = false) },
-                                onEngineLongPress = { e -> useQuickEngine(e, newTab = true) },
+                                onEngineTap = { e -> pendingQuickEngine = e to false },
+                                onEngineLongPress = { e -> pendingQuickEngine = e to true },
                                 cutoutCenterWindowPx = topCutouts.firstOrNull()?.let { (it.left + it.right) / 2f },
                                 cutoutWidthPx = topCutouts.firstOrNull()?.let { it.right - it.left } ?: 0f,
                                 bandGeometry = chipBandGeometry,
@@ -3080,7 +3086,8 @@ fun BrowserScreen(
                             if (online != null) suggestions = com.seleneling.browser.search.SearchSuggestions.merge(q, local, online)
                         }
                         EditingPanel(
-                            atTop = atTop, baseColor = if (islandMode) androidx.compose.ui.graphics.Color.Transparent else baseColor,
+                            atTop = atTop,
+                            baseColor = if (islandMode || (hasWallpaper && onWallpaperScreen)) androidx.compose.ui.graphics.Color.Transparent else baseColor,
                             modifier = Modifier.align(if (atTop) Alignment.TopCenter else Alignment.BottomCenter),
                             flushTop = islandMode,
                             suggestions = { SuggestionCard(field.text, suggestions, onPick = { s ->
@@ -3100,8 +3107,8 @@ fun BrowserScreen(
                                         chipLayout = com.seleneling.browser.search.QuickSwitch.layout(
                                             settings.quickSwitchEngines, activeSearchEngine, chipSides,
                                         ),
-                                        onEngineTap = { e -> useQuickEngine(e, newTab = false) },
-                                        onEngineLongPress = { e -> useQuickEngine(e, newTab = true) },
+                                        onEngineTap = { e -> pendingQuickEngine = e to false },
+                                        onEngineLongPress = { e -> pendingQuickEngine = e to true },
                                         cutoutCenterWindowPx = topCutouts.firstOrNull()?.let { (it.left + it.right) / 2f },
                                         cutoutWidthPx = topCutouts.firstOrNull()?.let { it.right - it.left } ?: 0f,
                                         bandGeometry = chipBandGeometry,
@@ -3203,7 +3210,7 @@ fun BrowserScreen(
                     onBack = { pop() },
                     onWallpaper = hasWallpaper,
                 )
-                else -> Box(Modifier.fillMaxSize().background(baseColor)) {
+                else -> Box(Modifier.fillMaxSize()) {
                     ProvideBackdrop(null) {
                         when (r) {
                             Route.Wallpaper -> WallpaperPickerScreen(
@@ -3222,6 +3229,7 @@ fun BrowserScreen(
                             Route.Bookmarks -> CompositionLocalProvider(LocalFaviconNetworkEnabled provides !isIncognito) {
                                 BookmarksPage(
                                     undoVisible = libraryUndo != null,
+                                    onWallpaper = hasWallpaper,
                                     items = bookmarks,
                                     onBack = { pop() },
                                     onOpen = { navigate(it) },
@@ -3237,6 +3245,7 @@ fun BrowserScreen(
                             }
                             Route.History -> HistoryPage(
                                 undoVisible = libraryUndo != null,
+                                onWallpaper = hasWallpaper,
                                 items = history,
                                 onBack = { pop() },
                                 onOpen = { navigate(it) },
@@ -3245,6 +3254,7 @@ fun BrowserScreen(
                             )
                             Route.Recent -> RecentPage(
                                 undoVisible = libraryUndo != null,
+                                onWallpaper = hasWallpaper,
                                 items = historyRepo.recent(20),
                                 onBack = { pop() },
                                 onOpen = { navigate(it) },
@@ -3253,6 +3263,7 @@ fun BrowserScreen(
                             Route.RecentlyClosed -> com.seleneling.browser.ui.pages.RecentlyClosedPage(
                                 items = closedStore.load(),
                                 onBack = { pop() },
+                                onWallpaper = hasWallpaper,
                                 onOpen = { t ->
                                     pop()
                                     closedStore.remove(t.id)
@@ -3261,6 +3272,7 @@ fun BrowserScreen(
                             )
                             Route.Frequent -> FrequentPage(
                                 undoVisible = libraryUndo != null,
+                                onWallpaper = hasWallpaper,
                                 items = historyRepo.frequent(20),
                                 onBack = { pop() },
                                 onOpen = { navigate(it) },
@@ -3269,6 +3281,7 @@ fun BrowserScreen(
                             Route.Downloads -> DownloadsPage(
                                 items = downloadItems,
                                 onBack = { pop() },
+                                onWallpaper = hasWallpaper,
                                 onOpenFile = { openDownloadFile(it) },
                                 onDelete = { downloads.store.remove(it) },
                                 onRefresh = { downloads.refreshSystemDownloads() },
@@ -3289,6 +3302,7 @@ fun BrowserScreen(
                             Route.ReadingList -> ReadingListPage(
                                 items = readingList,
                                 onBack = { pop() },
+                                onWallpaper = hasWallpaper,
                                 onOpen = { navigate(it) },
                                 onMarkRead = { url, read -> readingRepo.markRead(url, read) },
                                 onDelete = { readingRepo.remove(it) },
@@ -3296,6 +3310,7 @@ fun BrowserScreen(
                             Route.Scripts -> ScriptManagerFlow(
                                 onBack = { pop() },
                                 documentStartSupported = ScriptRuntime.documentStartScriptSupported(),
+                                onWallpaper = hasWallpaper,
                             )
                             Route.TranslateSettings -> com.seleneling.browser.ui.translate.TranslateSettingsScreen(
                     config = translateConfig,
@@ -3359,6 +3374,7 @@ fun BrowserScreen(
                             translateClient.testConnection(provider, key)
                         }
                     },
+                    onWallpaper = hasWallpaper,
                 )
                 Route.Hub, Route.Settings, Route.Vault, Route.ExportData, Route.ViewSource, Route.HomeCustomize -> Unit
                         }
@@ -3865,6 +3881,23 @@ fun BrowserScreen(
         }
     }
 
+    // 0.4.0（Issue #21）：快捷切换引擎以中央弹窗二次确认，避免展开灵动工具栏时误触直接切换。
+    pendingQuickEngine?.let { (engine, newTab) ->
+        ConfirmDialog(
+            title = "切换搜索引擎？",
+            text = if (newTab) {
+                "将在新标签页使用「${engine.label}」搜索。仅对本次搜索生效，不会修改默认搜索引擎。"
+            } else {
+                "将使用「${engine.label}」搜索。仅对本次搜索生效，不会修改默认搜索引擎。"
+            },
+            confirm = "切换",
+            onConfirm = {
+                pendingQuickEngine = null
+                useQuickEngine(engine, newTab)
+            },
+            onDismiss = { pendingQuickEngine = null },
+        )
+    }
     pendingSheet?.let { (item, request, ui) ->
         com.seleneling.browser.ui.downloads.DownloadConfirmSheet(
             ui,

@@ -734,7 +734,7 @@ fun DynamicToolbarExpanded(
                 val disabledTint = com.seleneling.browser.ui.search.engineDisabledArrowColor()
                 IslandButton(palette, LyIcons.Back, "后退", state.canBack, actions.onBack, disabledTint)
                 IslandButton(palette, LyIcons.Forward, "前进", state.canForward, actions.onForward, disabledTint)
-                IslandButton(palette, LyIcons.Home, "主页", true, actions.onHome)
+                if (!state.homeSelected) IslandButton(palette, LyIcons.Home, "主页", true, actions.onHome)
                 val fieldBg = com.seleneling.browser.ui.search.engineFieldColor()
                 val empty = state.host.isEmpty()
                 Row(

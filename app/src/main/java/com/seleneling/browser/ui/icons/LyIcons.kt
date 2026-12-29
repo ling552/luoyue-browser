@@ -114,6 +114,8 @@ object LyIcons {
     @DrawableRes val FlashlightOff = R.drawable.msr_flashlight_off
     @DrawableRes val NorthWest = R.drawable.msr_north_west
     @DrawableRes val DragHandle = R.drawable.msr_drag_handle
+    // 0.4.0 下载筛选
+    @DrawableRes val Filter = R.drawable.msr_filter_list
 }
 
 

@@ -91,7 +91,7 @@ private val Danger = Color(0xFFD93A32)
 
 /** 脚本管理（含详情页、安装预览、跨域按域名授权）。数据来自 [UserScriptStore]。 */
 @Composable
-fun ScriptManagerFlow(onBack: () -> Unit, documentStartSupported: Boolean) {
+fun ScriptManagerFlow(onBack: () -> Unit, documentStartSupported: Boolean, onWallpaper: Boolean = false) {
     val context = LocalContext.current
     val store = remember { UserScriptStore.get(context) }
     val settingsStore = remember { SettingsStore.get(context) }
@@ -113,6 +113,7 @@ fun ScriptManagerFlow(onBack: () -> Unit, documentStartSupported: Boolean) {
             onToggle = { store.setEnabled(detail.id, it) },
             onGrant = { host, on -> store.setHostGranted(detail.id, host, on) },
             onDelete = { undo = store.delete(detail.id); detailId = null },
+            onWallpaper = onWallpaper,
         )
     } else {
         ScriptListScreen(
@@ -124,6 +125,7 @@ fun ScriptManagerFlow(onBack: () -> Unit, documentStartSupported: Boolean) {
             onAddFromUrl = { urlDialog = true },
             onPaste = { pasteDialog = true },
             onDelete = { undo = store.delete(it) },
+            onWallpaper = onWallpaper,
         )
     }
 
@@ -216,9 +218,10 @@ fun ScriptListScreen(
     onDelete: (String) -> Unit = {},
     /** 截图用：让某一行停在「已左滑露出删除」的状态。 */
     revealedId: String? = null,
+    onWallpaper: Boolean = false,
 ) {
     var addSheet by remember { mutableStateOf(false) }
-    FullPage("脚本管理", onBack, action = {
+    FullPage("脚本管理", onBack, onWallpaper = onWallpaper, action = {
         IconButton(onClick = { addSheet = true }) { LyIcon(LyIcons.Add, "添加脚本", LyAccent, size = 28.dp) }
     }) {
         Column(Modifier.verticalScroll(rememberScrollState()).windowInsetsPadding(LyInsets.bottomBars).padding(horizontal = 12.dp)) {
@@ -351,6 +354,7 @@ fun ScriptDetailScreen(
     onToggle: (Boolean) -> Unit,
     onGrant: (String, Boolean) -> Unit,
     onDelete: () -> Unit,
+    onWallpaper: Boolean = false,
 ) {
     var addHost by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -358,7 +362,7 @@ fun ScriptDetailScreen(
     var corsExpanded by remember { mutableStateOf(false) }
     val meta = script.meta
     val wantsXhr = ScriptGrants.wants(meta.grants, ScriptGrants.GM_XML_HTTP_REQUEST)
-    FullPage(meta.name, onBack) {
+    FullPage(meta.name, onBack, onWallpaper = onWallpaper) {
         Column(Modifier.verticalScroll(rememberScrollState()).windowInsetsPadding(LyInsets.bottomBars)) {
             SettingsCard(Modifier.padding(top = 8.dp)) { SettingsSwitchRow("启用", script.enabled, onToggle) }
             SectionLabel("信息")

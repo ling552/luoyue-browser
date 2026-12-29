@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -54,6 +55,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SwipeToDismissBox
@@ -72,7 +74,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -82,6 +88,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.seleneling.browser.data.Bookmark
 import com.seleneling.browser.data.BookmarkFolder
 import com.seleneling.browser.data.BookmarkGrouping
@@ -94,6 +102,8 @@ import com.seleneling.browser.data.ReadingListItem
 import com.seleneling.browser.data.SuggestionEngine
 import com.seleneling.browser.download.DownloadActions
 import com.seleneling.browser.download.DownloadDates
+import com.seleneling.browser.download.DownloadFileType
+import com.seleneling.browser.download.DownloadFilter
 import com.seleneling.browser.download.DownloadIcons
 import com.seleneling.browser.download.DownloadItem
 import com.seleneling.browser.download.DownloadSpeedTracker
@@ -102,6 +112,7 @@ import com.seleneling.browser.download.DownloadPresentation
 import com.seleneling.browser.download.DownloadSheetInfo
 import com.seleneling.browser.download.DownloadStatus
 import com.seleneling.browser.download.DownloadThumbnails
+import com.seleneling.browser.download.DownloadTimeRange
 import com.seleneling.browser.ui.components.EmptyHint
 import com.seleneling.browser.ui.components.SiteIcon
 import com.seleneling.browser.ui.components.floatingBottomInset
@@ -174,6 +185,8 @@ fun BookmarksPage(
     previewUndoSpace: Boolean = false,
     /** 撤销条是否在显示（由 BrowserScreen 传入）；null 时用页面自己的 5 秒计时。 */
     undoVisible: Boolean? = null,
+    /** 0.4.0（Issue #20）：有壁纸时铺壁纸背景（FullPage 不再盖主题底色）。 */
+    onWallpaper: Boolean = false,
 ) {
     val undoSpace = rememberUndoSpace({ key -> items.any { it.id == key } }, previewUndoSpace)
     val deleteBookmark: (Long) -> Unit = { id -> undoSpace.deleted(id); onDelete(id) }
@@ -200,6 +213,7 @@ fun BookmarksPage(
 
     LibraryPage(
         title = currentFolder?.name ?: "书签",
+        onWallpaper = onWallpaper,
         onBack = {
             if (currentFolder != null) currentFolderId = currentFolder.parentId else onBack()
         },
@@ -485,6 +499,7 @@ fun HistoryPage(
     now: Long = System.currentTimeMillis(),
     initialQuery: String = "",
     undoVisible: Boolean? = null,
+    onWallpaper: Boolean = false,
 ) {
     val undoSpace = rememberUndoSpace({ key -> items.any { it.url == key } })
     val deleteEntry: (String) -> Unit = { url -> undoSpace.deleted(url); onDelete(url) }
@@ -515,6 +530,7 @@ fun HistoryPage(
 
     LibraryPage(
         title = "历史",
+        onWallpaper = onWallpaper,
         onBack = onBack,
         searchQuery = query,
         onSearchChange = { query = it },
@@ -577,7 +593,8 @@ fun RecentPage(
     onDelete: (String) -> Unit,
     initialQuery: String = "",
     undoVisible: Boolean? = null,
-) = RankedHistoryPage("最近", "最近没有浏览过的页面", items, onBack, onOpen, onDelete, initialQuery = initialQuery, undoVisible = undoVisible)
+    onWallpaper: Boolean = false,
+) = RankedHistoryPage("最近", "最近没有浏览过的页面", items, onBack, onOpen, onDelete, initialQuery = initialQuery, undoVisible = undoVisible, onWallpaper = onWallpaper)
 
 @Composable
 fun FrequentPage(
@@ -587,9 +604,10 @@ fun FrequentPage(
     onDelete: (String) -> Unit,
     initialQuery: String = "",
     undoVisible: Boolean? = null,
+    onWallpaper: Boolean = false,
 ) = RankedHistoryPage(
     "常用", "常用站点会在多次访问后出现", items, onBack, onOpen, onDelete,
-    showVisitCount = true, initialQuery = initialQuery, undoVisible = undoVisible,
+    showVisitCount = true, initialQuery = initialQuery, undoVisible = undoVisible, onWallpaper = onWallpaper,
 )
 
 @Composable
@@ -603,6 +621,7 @@ private fun RankedHistoryPage(
     showVisitCount: Boolean = false,
     initialQuery: String = "",
     undoVisible: Boolean? = null,
+    onWallpaper: Boolean = false,
 ) {
     val undoSpace = rememberUndoSpace({ key -> items.any { it.url == key } })
     val deleteEntry: (String) -> Unit = { url -> undoSpace.deleted(url); onDelete(url) }
@@ -610,6 +629,7 @@ private fun RankedHistoryPage(
     val filtered = remember(items, query) { HistoryGrouping.filter(items, query) }
     LibraryPage(
         title = title,
+        onWallpaper = onWallpaper,
         onBack = onBack,
         searchQuery = query,
         onSearchChange = { query = it },
@@ -645,10 +665,11 @@ fun ReadingListPage(
     onOpen: (String) -> Unit,
     onMarkRead: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
+    onWallpaper: Boolean = false,
 ) {
     val unread = remember(items) { items.filter { !it.isRead } }
     val read = remember(items) { items.filter { it.isRead } }
-    LibraryPage(title = "阅读列表", onBack = onBack) {
+    LibraryPage(title = "阅读列表", onWallpaper = onWallpaper, onBack = onBack) {
         LibraryCard(
             Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 8.dp),
         ) {
@@ -712,6 +733,7 @@ fun DownloadsPage(
     onDeleteConfirmed: (DownloadItem, Boolean) -> Unit = { item, _ -> onDelete(item.id) },
     nowMs: Long = System.currentTimeMillis(),
     timeZone: TimeZone = TimeZone.getDefault(),
+    onWallpaper: Boolean = false,
 ) {
     val active = items.any {
         it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.PAUSED
@@ -728,60 +750,147 @@ fun DownloadsPage(
     var menuItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameItem by remember { mutableStateOf<DownloadItem?>(null) }
     var deleteItem by remember { mutableStateOf<DownloadItem?>(null) }
+
+    // 0.4.0（Issue #23）：下载记录搜索与多条件筛选。
+    var searchActive by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by remember { mutableStateOf(DownloadFilter()) }
+    var showFilter by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val searchFocus = remember { FocusRequester() }
+    val effectiveFilter = remember(filter, query) { filter.copyWithQuery(query) }
+    val visibleItems = remember(items, effectiveFilter, nowMs, timeZone) {
+        effectiveFilter.apply(items, nowMs, timeZone)
+    }
+    LaunchedEffect(searchActive) {
+        if (searchActive) {
+            searchFocus.requestFocus()
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+        }
+    }
+    fun closeSearch() {
+        searchActive = false
+        query = ""
+        keyboard?.hide()
+        focusManager.clearFocus()
+    }
+
     LibraryPage(
         title = "下载",
+        onWallpaper = onWallpaper,
         onBack = onBack,
-        action = totalSpeed?.let {
+        titleContent = if (searchActive) {
             {
-                Text(
-                    DownloadSpeeds.formatRate(it),
-                    color = com.seleneling.browser.ui.theme.LyAccent,
-                    fontSize = 13.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                    modifier = Modifier.padding(end = 16.dp),
+                DownloadSearchField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    focusRequester = searchFocus,
                 )
             }
-        },
-    ) {
-        LibraryCard(
-            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 8.dp),
-        ) {
-            if (items.isEmpty()) {
-                LibraryEmpty("还没有下载")
-            } else {
-                val groups = DownloadDates.group(items, nowMs, timeZone)
-                LibraryList {
-                    groups.forEach { group ->
-                        item(key = "sec-${group.key}") {
-                            Text(
-                                group.title,
-                                color = LyTextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
-                                    .testTag("download-section-${group.key}"),
-                            )
-                        }
-                        itemsIndexed(group.items, key = { _, item -> item.id }) { index, item ->
-                            SwipeDeleteRow(onDelete = { deleteItem = item }) {
-                                DownloadRow(
-                                    item = item,
-                                    speed = DownloadSpeedTracker.view(item, items),
-                                    showDivider = index < group.items.lastIndex,
-                                    subtitle = DownloadDates.subtitle(item, nowMs, timeZone),
-                                    onOpen = { onOpenFile(item) },
-                                    onRetry = { onRetry(item) },
-                                    onCancel = { onCancel(item) },
-                                    onLongPress = { menuItem = item },
-                                    onPause = { onPause(item) },
-                                    onResume = { onResume(item) },
+        } else null,
+        titleEndPadding = if (searchActive) 58.dp else 98.dp,
+        action = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!searchActive) {
+                    IconButton(
+                        onClick = { searchActive = true },
+                        modifier = Modifier.size(40.dp).testTag("download-search-open"),
+                    ) {
+                        LyIcon(LyIcons.Search, "搜索下载记录", LyText, size = 22.dp)
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        if (searchActive) closeSearch() else showFilter = true
+                    },
+                    modifier = Modifier.size(40.dp).testTag(if (searchActive) "download-search-close" else "download-filter-open"),
+                ) {
+                    if (searchActive) {
+                        LyIcon(LyIcons.Close, "关闭搜索", LyText, size = 22.dp)
+                    } else {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            LyIcon(LyIcons.Filter, "筛选下载", if (filter.isActive) LyAccent else LyText, size = 22.dp)
+                            if (filter.isActive) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd).size(7.dp)
+                                        .clip(CircleShape).background(LyAccent),
                                 )
                             }
                         }
                     }
                 }
             }
+        },
+    ) {
+        if (totalSpeed != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 2.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    DownloadSpeeds.formatRate(totalSpeed),
+                    color = LyAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("download-total-speed"),
+                )
+            }
         }
+        LibraryCard(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp).padding(top = 8.dp),
+        ) {
+            when {
+                items.isEmpty() -> LibraryEmpty("还没有下载")
+                visibleItems.isEmpty() -> LibraryEmpty("没有符合条件的下载")
+                else -> {
+                    val groups = DownloadDates.group(visibleItems, nowMs, timeZone)
+                    LibraryList {
+                        groups.forEach { group ->
+                            item(key = "sec-${group.key}") {
+                                Text(
+                                    group.title,
+                                    color = LyTextSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
+                                        .testTag("download-section-${group.key}"),
+                                )
+                            }
+                            itemsIndexed(group.items, key = { _, item -> item.id }) { index, item ->
+                                SwipeDeleteRow(onDelete = { deleteItem = item }) {
+                                    DownloadRow(
+                                        item = item,
+                                        speed = DownloadSpeedTracker.view(item, items),
+                                        showDivider = index < group.items.lastIndex,
+                                        subtitle = DownloadDates.subtitle(item, nowMs, timeZone),
+                                        onOpen = { onOpenFile(item) },
+                                        onRetry = { onRetry(item) },
+                                        onCancel = { onCancel(item) },
+                                        onLongPress = { menuItem = item },
+                                        onPause = { onPause(item) },
+                                        onResume = { onResume(item) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (showFilter) {
+        DownloadFilterDialog(
+            initial = filter,
+            onDismiss = { showFilter = false },
+            onApply = { next ->
+                filter = next.copyWithQuery("")
+                showFilter = false
+            },
+        )
     }
     menuItem?.let { item ->
         DownloadActionSheet(
@@ -833,6 +942,195 @@ fun DownloadsPage(
 }
 
 @Composable
+private fun DownloadSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    focusRequester: FocusRequester,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(13.dp)).background(LyField)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LyIcon(LyIcons.Search, null, LyTextSecondary, size = 18.dp)
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text("搜索下载记录", color = LyTextTertiary, fontSize = 14.sp, maxLines = 1)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(color = LyText, fontSize = 14.sp),
+                cursorBrush = SolidColor(LyAccent),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).testTag("download-search-field"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadFilterDialog(
+    initial: DownloadFilter,
+    onDismiss: () -> Unit,
+    onApply: (DownloadFilter) -> Unit,
+) {
+    var types by remember(initial) { mutableStateOf(initial.types) }
+    var time by remember(initial) { mutableStateOf(initial.time) }
+    var minText by remember(initial) { mutableStateOf(DownloadFilter.formatSizeInput(initial.minBytes)) }
+    var maxText by remember(initial) { mutableStateOf(DownloadFilter.formatSizeInput(initial.maxBytes)) }
+    val rangeError = remember(minText, maxText) { DownloadFilter.sizeRangeError(minText, maxText) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(LySurface)
+                    .padding(16.dp).testTag("download-filter-dialog"),
+            ) {
+                Text("筛选下载", color = LyText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1.18f)) {
+                        Text("文件类型", color = LyTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        DownloadFileType.displayOrder.forEach { option ->
+                            DownloadFilterChoiceRow(
+                                label = option.label,
+                                selected = option in types,
+                                tag = "download-filter-type-${option.name}",
+                                onClick = {
+                                    types = if (option in types) types - option else types + option
+                                },
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(0.95f)) {
+                        Text("时间", color = LyTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        DownloadTimeRange.displayOrder.forEach { option ->
+                            DownloadFilterChoiceRow(
+                                label = option.label,
+                                selected = time == option,
+                                tag = "download-filter-time-${option.name}",
+                                onClick = { time = option },
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1.12f)) {
+                        Text("大小范围 (MB)", color = LyTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        DownloadSizeField(
+                            value = minText,
+                            hint = "最小",
+                            tag = "download-filter-min",
+                            onValueChange = { minText = it },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        DownloadSizeField(
+                            value = maxText,
+                            hint = "最大",
+                            tag = "download-filter-max",
+                            onValueChange = { maxText = it },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("留空表示不限", color = LyTextTertiary, fontSize = 10.sp, lineHeight = 13.sp)
+                    }
+                }
+                if (rangeError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(rangeError, color = DeleteRed, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        types = emptySet()
+                        time = DownloadTimeRange.ANY
+                        minText = ""
+                        maxText = ""
+                    }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                        Text("重置")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                        Text("取消")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Button(
+                        onClick = {
+                            onApply(
+                                DownloadFilter(
+                                    types = types,
+                                    time = time,
+                                    minBytes = DownloadFilter.parseSizeBytes(minText),
+                                    maxBytes = DownloadFilter.parseSizeBytes(maxText),
+                                ),
+                            )
+                        },
+                        enabled = rangeError == null,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text("应用")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadFilterChoiceRow(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)
+            .testTag(tag).padding(horizontal = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(if (selected) LyAccent else LyField),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) LyIcon(LyIcons.Check, null, Color.White, size = 12.dp)
+        }
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = if (selected) LyText else LyTextSecondary, fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun DownloadSizeField(
+    value: String,
+    hint: String,
+    tag: String,
+    onValueChange: (String) -> Unit,
+) {
+    Box(
+        Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(9.dp)).background(LyField)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) Text(hint, color = LyTextTertiary, fontSize = 12.sp)
+        BasicTextField(
+            value = value,
+            onValueChange = { next ->
+                if (next.length <= 10 && next.all { it.isDigit() || it == '.' }) onValueChange(next)
+            },
+            singleLine = true,
+            textStyle = TextStyle(color = LyText, fontSize = 13.sp),
+            cursorBrush = SolidColor(LyAccent),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth().testTag(tag),
+        )
+    }
+}
+
+@Composable
 private fun DownloadActionSheet(
     item: DownloadItem,
     onDismiss: () -> Unit,
@@ -871,13 +1169,16 @@ private fun DownloadActionSheet(
 private fun LibraryPage(
     title: String,
     onBack: () -> Unit,
+    onWallpaper: Boolean = false,
     searchQuery: String? = null,
     onSearchChange: (String) -> Unit = {},
     trailing: (@Composable RowScope.() -> Unit)? = null,
     action: (@Composable () -> Unit)? = null,
+    titleContent: (@Composable () -> Unit)? = null,
+    titleEndPadding: androidx.compose.ui.unit.Dp? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    FullPage(title, onBack, action = action) {
+    FullPage(title, onBack, onWallpaper = onWallpaper, action = action, titleContent = titleContent, titleEndPadding = titleEndPadding) {
         if (searchQuery != null) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
@@ -1528,8 +1829,9 @@ private fun DownloadRow(
                     else LinearProgressIndicator(modifier = bar, color = accent, trackColor = LyDivider, gapSize = 0.dp)
                 }
             }
+            // 0.4.0（Issue #18）：已完成条目不显示行内「打开」，把空间让给文件名；
+            // 点击整行打开、长按整行弹菜单，长按菜单仍保留「打开」。
             val action: Pair<String, () -> Unit>? = when {
-                canOpen -> "打开" to onOpen
                 DownloadPresentation.canRetry(item) -> "重试" to onRetry
                 item.status == DownloadStatus.PAUSED && item.systemDownloadId == null -> "继续" to onResume
                 item.status == DownloadStatus.RUNNING && item.systemDownloadId == null -> "暂停" to onPause
