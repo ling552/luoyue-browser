@@ -1158,8 +1158,8 @@ private fun DownloadActionSheet(
         SheetActionRow(LyIcons.Download, "重新下载", enabled = redownload, onClick = onRedownload)
         SheetActionRow(LyIcons.Copy, "复制下载链接", enabled = copyLink, onClick = onCopyLink)
         SheetActionRow(LyIcons.Share, "分享", enabled = share, onClick = onShare)
-        if (pause) SheetActionRow(LyIcons.Close, "暂停下载", onClick = onPause)
-        if (resume) SheetActionRow(LyIcons.Download, "继续下载", onClick = onResume)
+        if (pause) SheetActionRow(LyIcons.Pause, "暂停下载", onClick = onPause)
+        if (resume) SheetActionRow(LyIcons.Play, "继续下载", onClick = onResume)
         if (cancel) SheetActionRow(LyIcons.Close, "取消下载", onClick = onCancel)
         SheetActionRow(LyIcons.Delete, "删除…", tint = DeleteRed, textColor = DeleteRed, onClick = onDelete)
     }
@@ -1735,8 +1735,9 @@ private fun ReadingRow(
  * 0.3.3 紧凑下载行（零真机反馈 + 安卓设计稿 35）：
  * 普通 52dp、带进度条 56dp（原来约 70–82dp）；上下 8dp；图标块 32dp / 圆角 8dp / 图标 18dp；
  * 第一行文件名 14sp 中粗单行（中间省略、保留扩展名），第二行 11.5sp 大小 / 状态 / 进度；
- * 进度条 2dp 放在文字列底部；右侧 13sp 文字按钮（无底色，点击区 44dp）；分隔线左缩进 58dp。
- * 失败行点一下展开完整原因，再点收起。颜色沿用 0.3.2（浅蓝 / 浅红图标块、蓝色「取消」）。
+ * 进度条 2dp 放在文字列底部；右侧 0.4.1 起改为 20dp 官方矢量图标按钮（无底色，点击区 40×44dp，
+ * 原 13sp 文字按钮移除）；分隔线左缩进 58dp。失败行点一下展开完整原因，再点收起。
+ * 颜色沿用 0.3.2（浅蓝 / 浅红图标块、主题蓝图标）。
  */
 object DownloadRowSpec {
     val Height = 52.dp
@@ -1831,20 +1832,24 @@ private fun DownloadRow(
             }
             // 0.4.0（Issue #18）：已完成条目不显示行内「打开」，把空间让给文件名；
             // 点击整行打开、长按整行弹菜单，长按菜单仍保留「打开」。
-            val action: Pair<String, () -> Unit>? = when {
-                DownloadPresentation.canRetry(item) -> "重试" to onRetry
-                item.status == DownloadStatus.PAUSED && item.systemDownloadId == null -> "继续" to onResume
-                item.status == DownloadStatus.RUNNING && item.systemDownloadId == null -> "暂停" to onPause
-                active -> "取消" to onCancel
+            // 0.4.1（Issue #18 追加）：行内「取消 / 暂停 / 继续 / 重试」由文字改为官方图标按钮
+            // （Material Symbols Rounded：close / pause / play_arrow / refresh，非手绘），文字仅作无障碍描述。
+            val action: Triple<Int, String, () -> Unit>? = when {
+                DownloadPresentation.canRetry(item) -> Triple(LyIcons.Refresh, "重试下载", onRetry)
+                item.status == DownloadStatus.PAUSED && item.systemDownloadId == null -> Triple(LyIcons.Play, "继续下载", onResume)
+                item.status == DownloadStatus.RUNNING && item.systemDownloadId == null -> Triple(LyIcons.Pause, "暂停下载", onPause)
+                active -> Triple(LyIcons.Close, "取消下载", onCancel)
                 else -> null
             }
             if (action != null) {
                 Box(
-                    Modifier.padding(start = 4.dp).height(44.dp).clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = action.second).padding(horizontal = 10.dp),
+                    Modifier.testTag("download-action-${item.id}")
+                        .padding(start = 4.dp).width(40.dp).height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClickLabel = action.second, onClick = action.third),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(action.first, color = if (failed) DeleteRed else accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    LyIcon(action.first, action.second, if (failed) DeleteRed else accent, size = 20.dp)
                 }
             }
         }

@@ -116,6 +116,8 @@ object LyIcons {
     @DrawableRes val DragHandle = R.drawable.msr_drag_handle
     // 0.4.0 下载筛选
     @DrawableRes val Filter = R.drawable.msr_filter_list
+    // 0.4.1 下载行内暂停（Material Symbols Rounded pause_24px，见 docs/图标清单.md）
+    @DrawableRes val Pause = R.drawable.msr_pause
 }
 
 
